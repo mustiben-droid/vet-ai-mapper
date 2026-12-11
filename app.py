@@ -309,6 +309,21 @@ def export_to_docx(df: pd.DataFrame, analysis_text: str = "") -> bytes:
     doc.save(buf)
     return buf.getvalue()
 
+import trafilatura
+from urllib.parse import urlparse, urlunparse
+
+def clean_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url.strip())
+    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+
+def extract_text_from_url(url: str) -> tuple[str, str]:
+    cleaned = clean_url(url)
+    downloaded = trafilatura.fetch_url(cleaned)
+    if not downloaded:
+        return cleaned, ""
+    text = trafilatura.extract(downloaded, include_tables=True, include_comments=False) or ""
+    return cleaned, text
+
 # ==========================================
 # 5. ממשק המשתמש הראשי (Tabs)
 # ==========================================
