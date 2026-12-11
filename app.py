@@ -151,15 +151,21 @@ def load_database(gc) -> pd.DataFrame:
                 ws.append_row(COLUMNS)
                 return pd.DataFrame(columns=COLUMNS)
             df = pd.DataFrame(records)
+            # ניקוי רווחים נסתרים משמות העמודות בגיליון
+            df.columns = [str(c).strip() for c in df.columns]
             for col in COLUMNS:
                 if col not in df.columns:
                     df[col] = ""
             return df[COLUMNS]
         except Exception as e:
-            st.error(f"שגיאה בטעינת Google Sheet: {e}")
+            st.error(f"שגיאה בטעינת Google Sheet ({type(e).__name__}): {repr(e)}")
 
     if os.path.exists(LOCAL_BACKUP_FILE):
-        return pd.read_csv(LOCAL_BACKUP_FILE).fillna("")
+        df = pd.read_csv(LOCAL_BACKUP_FILE).fillna("")
+        for col in COLUMNS:
+            if col not in df.columns:
+                df[col] = ""
+        return df[COLUMNS]
     return pd.DataFrame(columns=COLUMNS)
 
 def save_record(gc, row_dict: dict):
