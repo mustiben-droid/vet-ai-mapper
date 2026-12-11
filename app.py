@@ -371,9 +371,9 @@ with tab_ingest:
         )
     with col_in2:
         pasted_text = st.text_area(
-            "או הדבקת טקסט / תקציר / קישור ישיר למסמך",
+            "או הדבקת טקסט / תקציר / קישור ישיר למסמך (URL)",
             height=135,
-            placeholder="הדבק כאן טקסט מתוך מסמך מדיניות, מאמר אקדמי או תכנית לימודים..."
+            placeholder="הדבק כאן קישור (https://...) או טקסט מתוך מסמך מדיניות, מאמר אקדמי או תכנית לימודים..."
         )
 
     if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary"):
@@ -381,18 +381,34 @@ with tab_ingest:
             st.error("יש להגדיר GOOGLE_API_KEY כדי להפעיל את התיוג האוטומטי.")
         else:
             source_text = ""
+            detected_url = ""
+
             if uploaded_pdf:
                 with st.spinner("מחלץ טקסט מקובץ ה-PDF..."):
                     source_text = extract_text_from_pdf(uploaded_pdf)
             elif pasted_text.strip():
-                source_text = pasted_text.strip()
+                raw_val = pasted_text.strip()
+                if raw_val.startswith(("http://", "https://")):
+                    with st.spinner("שולף את תוכן הדף ומסנן תפריטים..."):
+                        detected_url, page_text = extract_text_from_url(raw_val)
+                        if page_text:
+                            source_text = page_text
+                            st.success(f"תוכן הדף חולץ בהצלחה ({len(page_text)} תווים) מתוך: {detected_url}")
+                            with st.expander("תצוגה מקדימה של הטקסט שחולץ"):
+                                st.text(page_text[:1500] + ("..." if len(page_text) > 1500 else ""))
+                        else:
+                            st.warning("לא ניתן היה לחלץ טקסט אוטומטית מהקישור. הדבק את הטקסט ידנית או העלה קובץ PDF.")
+                else:
+                    source_text = raw_val
 
             if not source_text:
-                st.warning("אנא העלה קובץ PDF או הדבק טקסט לניתוח.")
+                st.warning("אנא העלה קובץ PDF, הזן קישור תקין או הדבק טקסט לניתוח.")
             else:
                 with st.spinner("מנתח את המסמך לפי מתודולוגיית 6 השלבים..."):
                     try:
                         extracted = analyze_document_with_gemini(gemini_client, source_text, user_context_note)
+                        if detected_url:
+                            extracted["קישור_מקור_מקורי"] = detected_url
                         st.session_state["draft_record"] = extracted
                         st.session_state["draft_pdf"] = uploaded_pdf
                         st.success("הניתוח הושלם! בדוק וערוך את הטיוטה למטה לפני השמירה למאגר.")
@@ -416,6 +432,14 @@ with tab_ingest:
             default_status = draft.get("סטטוס_סיבתי", EPISTEMIC_STATUS[0])
             f_status = st.selectbox("סטטוס ביסוס סיבתי *", EPISTEMIC_STATUS, index=EPISTEMIC_STATUS.index(default_status) if default_status in EPISTEMIC_STATUS else 0)
 
+        d1, d2, d3 = st.columns(3)
+        with d1:
+            f_doi = st.text_input("מזהה DOI (ללא קידומת URL)", value=draft.get("DOI", ""))
+        with d2:
+            f_lang = st.text_input("שפת מקור", value=draft.get("שפת_מקור", "עברית" if f_country == "ישראל" else "אנגלית"))
+        with d3:
+            f_verified = st.selectbox("אומת ידנית מול המקור?", ["לא", "כן"], index=0)
+
         m1, m2, m3 = st.columns(3)
         with m1:
             valid_domains = [d for d in draft.get("תחום_מקצועי", []) if d in DOMAINS]
@@ -430,20 +454,24 @@ with tab_ingest:
         f_summary = st.text_area("תמצית וממצאים מרכזיים", value=draft.get("תמצית_וממצאים", ""), height=110)
         f_task = st.text_area("פירוט משימת לומד (AI מול אימות אנושי והערכה)", value=draft.get("משימת_לומד_AI_מול_אדם", ""), height=90)
         f_israel = st.text_area("השלכות והיתכנות יישום בישראל (משרד החינוך / מכללות י״ג–י״ד)", value=draft.get("השלכות_ליג_יד", ""), height=90)
+        f_quote = st.text_input("ציטוט מפתח בשפת המקור + מספר עמוד לאימות", value=draft.get("ציטוט_מקורי_ועמוד", ""))
+        f_notes = st.text_input("הערות חוקר", value=draft.get("הערות_חוקר", ""))
         f_apa = st.text_input("ציטוט תקני (APA 7th)", value=draft.get("ציטוט_APA7", ""))
-        f_manual_link = st.text_input("קישור חיצוני (URL) - אופציונלי", value="")
+        f_manual_link = st.text_input("קישור מקור מקורי (URL)", value=draft.get("קישור_מקור_מקורי", ""))
 
         submitted = st.form_submit_button("💾 שמור רשומה למאגר (Google Sheets & Drive)", type="primary")
         if submitted:
             if not f_title.strip():
                 st.error("חובה להזין כותרת למסמך.")
             else:
-                drive_url = f_manual_link
+                drive_url = ""
                 if st.session_state.get("draft_pdf"):
                     with st.spinner("מעלה קובץ PDF ל-Google Drive..."):
                         drive_url = upload_pdf_to_drive(drive_service, st.session_state["draft_pdf"])
 
-                next_id = len(df_db) + 1
+                ids = pd.to_numeric(df_db["ID"], errors="coerce") if not df_db.empty and "ID" in df_db.columns else pd.Series(dtype=float)
+                next_id = int(ids.max() + 1) if ids.notna().any() else 1
+
                 new_row = {
                     "ID": next_id,
                     "תאריך_הזנה": datetime.now().strftime("%Y-%m-%d"),
@@ -452,6 +480,7 @@ with tab_ingest:
                     "סוג_מקור": f_type,
                     "שנה": f_year.strip(),
                     "גוף_מפרסם": f_publisher.strip(),
+                    "DOI": f_doi.strip(),
                     "תחום_מקצועי": ", ".join(f_domains),
                     "חוליות_בשרשרת": ", ".join(f_links),
                     "סטטוס_סיבתי": f_status,
@@ -460,14 +489,18 @@ with tab_ingest:
                     "משימת_לומד_AI_מול_אדם": f_task.strip(),
                     "השלכות_ליג_יד": f_israel.strip(),
                     "ציטוט_APA7": f_apa.strip(),
-                    "קישור_Drive": drive_url
+                    "קישור_Drive": drive_url,
+                    "שפת_מקור": f_lang.strip(),
+                    "ציטוט_מקורי_ועמוד": f_quote.strip(),
+                    "אומת_ידנית": f_verified,
+                    "הערות_חוקר": f_notes.strip(),
+                    "קישור_מקור_מקורי": f_manual_link.strip()
                 }
                 save_record(gc, new_row)
                 st.session_state.pop("draft_record", None)
                 st.session_state.pop("draft_pdf", None)
-                st.success(f"הרשומה '{f_title}' נשמרה בהצלחה למאגר!")
+                st.success(f"הרשומה '{f_title}' נשמרה בהצלחה למאגר (ID {next_id})!")
                 st.rerun()
-
 with tab_explore:
     st.subheader("חיתוך ועיון במקורות המאגר")
 
