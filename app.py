@@ -310,6 +310,7 @@ def export_to_docx(df: pd.DataFrame, analysis_text: str = "") -> bytes:
     doc.save(buf)
     return buf.getvalue()
 
+import requests
 import trafilatura
 from urllib.parse import urlparse, urlunparse
 
@@ -319,10 +320,26 @@ def clean_url(raw_url: str) -> str:
 
 def extract_text_from_url(url: str) -> tuple[str, str]:
     cleaned = clean_url(url)
-    downloaded = trafilatura.fetch_url(cleaned)
-    if not downloaded:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7",
+    }
+    html_content = None
+    try:
+        resp = requests.get(cleaned, headers=headers, timeout=15)
+        if resp.status_code == 200 and resp.text:
+            html_content = resp.text
+    except Exception:
+        pass
+
+    if not html_content:
+        html_content = trafilatura.fetch_url(cleaned)
+
+    if not html_content:
         return cleaned, ""
-    text = trafilatura.extract(downloaded, include_tables=True, include_comments=False) or ""
+
+    text = trafilatura.extract(html_content, include_tables=True, include_comments=False) or ""
     return cleaned, text
 
 # ==========================================
