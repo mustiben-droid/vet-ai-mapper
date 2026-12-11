@@ -108,7 +108,6 @@ LOCAL_BACKUP_FILE = "vet_ai_db_local.csv"
 # 3. חיבור ל-Google Sheets, Drive ו-Gemini
 # ==========================================
 def get_secret(key_name: str, fallback_key: str = "") -> str:
-    """שליפת מפתח מ-st.secrets או ממשתני סביבה עם תמיכה בשם חלופי."""
     val = st.secrets.get(key_name) or (st.secrets.get(fallback_key) if fallback_key else None)
     if not val:
         val = os.environ.get(key_name) or (os.environ.get(fallback_key) if fallback_key else "")
@@ -116,17 +115,13 @@ def get_secret(key_name: str, fallback_key: str = "") -> str:
 
 @st.cache_resource
 def init_google_services():
-    """מתחבר ל-Google Sheets ו-Drive באמצעות GDRIVE_SERVICE_ACCOUNT_B64."""
     try:
         b64_raw = get_secret("GDRIVE_SERVICE_ACCOUNT_B64")
         if not b64_raw:
             return None, None
-
-        # ניקוי תווים עודפים (כגון סוגר מסולסל או רווחים/ירידות שורה) לפני פענוח Base64
         cleaned_b64 = b64_raw.strip().lstrip("{").rstrip("}").strip()
         sa_json = base64.b64decode(cleaned_b64).decode("utf-8")
         sa_info = json.loads(sa_json)
-
         scopes = [
             "https://www.googleapis.com/auth/spreadsheets",
             "https://www.googleapis.com/auth/drive"
@@ -146,7 +141,6 @@ def get_gemini_client():
     return genai.Client(api_key=api_key)
 
 def load_database(gc) -> pd.DataFrame:
-    """טוען את הנתונים מ-Google Sheets (MASTER_FILE_ID) או מקובץ CSV מקומי."""
     sheet_id = get_secret("MASTER_FILE_ID", "SHEET_ID")
     if gc and sheet_id:
         try:
@@ -169,7 +163,6 @@ def load_database(gc) -> pd.DataFrame:
     return pd.DataFrame(columns=COLUMNS)
 
 def save_record(gc, row_dict: dict):
-    """שומר רשומה חדשה ל-Google Sheets (MASTER_FILE_ID) וגם לגיבוי מקומי."""
     row_values = [str(row_dict.get(col, "")) for col in COLUMNS]
     sheet_id = get_secret("MASTER_FILE_ID", "SHEET_ID")
 
@@ -186,7 +179,6 @@ def save_record(gc, row_dict: dict):
     df.to_csv(LOCAL_BACKUP_FILE, index=False, encoding="utf-8-sig")
 
 def upload_pdf_to_drive(drive_service, uploaded_file) -> str:
-    """מעלה PDF לתיקייה ב-Shared Drive (GDRIVE_FOLDER_ID) ומחזיר קישור לצפייה."""
     folder_id = get_secret("GDRIVE_FOLDER_ID", "DRIVE_FOLDER_ID")
     if not drive_service or not folder_id:
         return "נשמר מקומית (לא הוגדרה תיקיית Drive)"
@@ -234,7 +226,7 @@ def analyze_document_with_gemini(client, raw_text: str, user_hint: str = "") -> 
         "",
         "החזר תשובה בפורמט JSON בלבד עם המפתחות הבאים:",
         "{",
-        f'  "כותרת": "כותרת המסמך או המאמר",',
+        '  "כותרת": "כותרת המסמך או המאמר",',
         f'  "מדינה": "אחת מתוך: {COUNTRIES}",',
         f'  "סוג_מקור": "אחת מתוך: {SOURCE_TYPES}",',
         '  "שנה": "שנת פרסום (מספר)",',
@@ -262,3 +254,317 @@ def analyze_document_with_gemini(client, raw_text: str, user_hint: str = "") -> 
         )
     )
     return json.loads(response.text)
+
+def query_filtered_database(client, filtered_df: pd.DataFrame, question: str) -> str:
+    records_json = filtered_df.to_dict(orient="records")
+    prompt_parts = [
+        "אתה אנליסט מחקר אקדמי המלווה הצעת דוקטורט בנושא שילוב AI בחינוך מקצועי-טכנולוגי (VET).",
+        "עליך לענות על שאלת החוקר בהתבסס אך ורק על הרשומות המסוננות ממאגר הנתונים המצורף למטה.",
+        "",
+        "כללי עבודה:",
+        "- לכל טענה, ציין בסוגריים את מזהה הרשומה ושם המקור [ID: X | מחבר/גוף, שנה].",
+        "- שמור על הפרדה אפיסטמית בין ממצא שסומן כ-[מתועד] לבין ממצא שסומן כ-[משוער] או פער מחקרי.",
+        "- הצג השוואה מובנית (טבלאות או סעיפים ברורים) וציין היכן חסרים נתונים במאגר.",
+        "- אל תשתמש בידע חיצוני שאינו מופיע ברשומות המצורפות.",
+        "",
+        f"רשומות המאגר המסוננות ({len(records_json)} פריטים):",
+        json.dumps(records_json, ensure_ascii=False, indent=2),
+        "",
+        "שאלת המחקר / החיתוך המבוקש:",
+        question
+    ]
+    prompt = "\n".join(prompt_parts)
+    response = client.models.generate_content(
+        model="gemini-2.5-pro",
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.2)
+    )
+    return response.text
+
+def export_to_docx(df: pd.DataFrame, analysis_text: str = "") -> bytes:
+    doc = Document()
+    doc.add_heading("דוח מיפוי מחקרי: שילוב AI בחינוך המקצועי-טכנולוגי", level=1)
+    doc.add_paragraph(f"תאריך הפקה: {datetime.now().strftime('%d/%m/%Y')} | סה״כ מקורות בחתך: {len(df)}")
+
+    if analysis_text:
+        doc.add_heading("סינתזה והשוואה מחקרית", level=2)
+        doc.add_paragraph(analysis_text)
+
+    doc.add_heading("פירוט המקורות במאגר", level=2)
+    for _, row in df.iterrows():
+        doc.add_heading(f"[{row['מדינה']}] {row['כותרת']} ({row['שנה']})", level=3)
+        doc.add_paragraph(f"סוג מקור: {row['סוג_מקור']} | סטטוס סיבתי: {row['סטטוס_סיבתי']}")
+        doc.add_paragraph(f"חוליות בשרשרת: {row['חוליות_בשרשרת']}")
+        doc.add_paragraph(f"תמצית וממצאים: {row['תמצית_וממצאים']}")
+        doc.add_paragraph(f"השלכות לישראל (י״ג–י״ד): {row['השלכות_ליג_יד']}")
+        doc.add_paragraph(f"ציטוט APA 7: {row['ציטוט_APA7']}")
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+# ==========================================
+# 5. ממשק המשתמש הראשי (Tabs)
+# ==========================================
+gc, drive_service = init_google_services()
+gemini_client = get_gemini_client()
+df_db = load_database(gc)
+
+st.title("🎓 מאגר מחקר השוואתי: כלי AI בחינוך המקצועי-טכנולוגי")
+st.caption("כלי עזר להצעת דוקטורט | גרמניה • הולנד • סינגפור • ישראל (משרד החינוך וי״ג–י״ד)")
+
+with st.sidebar:
+    st.header("מצב המאגר והגדרות")
+    st.metric("סה״כ פריטים במאגר", len(df_db))
+    sheet_connected = bool(gc and get_secret("MASTER_FILE_ID", "SHEET_ID"))
+    if sheet_connected:
+        st.success("מחובר ל-Google Sheets & Shared Drive")
+    else:
+        st.info("מצב עבודה מקומי (CSV)")
+
+    if not gemini_client:
+        st.error("חסר GOOGLE_API_KEY ב-Secrets")
+
+    st.divider()
+    st.markdown("**מקרא תיוג סיבתי:**")
+    st.markdown("- **מתועד:** קיים ביסוס אמפירי או מסמך רשמי מקשר.")
+    st.markdown("- **משוער:** קשר סביר אך חלקי / עקיף.")
+    st.markdown("- **טרם אותר:** פער מחקרי או היעדר תיעוד.")
+
+tab_ingest, tab_explore, tab_ai, tab_gaps = st.tabs([
+    "➕ הזנה ותיוג אוטומטי (AI)",
+    "🗂️ סינון, עיון וייצוא (Explorer)",
+    "🤖 סוכן חיתוך והשוואה (AI Analyst)",
+    "📊 מפת פערים מחקריים (Research Gaps)"
+])
+
+with tab_ingest:
+    st.subheader("הוספת מקור חדש למאגר (מאמר, חוזר מפמ״ר, דף מדיניות או סילבוס)")
+
+    col_in1, col_in2 = st.columns([1, 1])
+    with col_in1:
+        uploaded_pdf = st.file_uploader("העלאת קובץ PDF (יישמר אוטומטית ב-Drive)", type=["pdf"])
+        user_context_note = st.text_input(
+            "הערת הכוונה ל-AI (אופציונלי)",
+            placeholder="למשל: חוזר מפמ״ר מכטרוניקה תשפ״ו או מאמר על BIBB בגרמניה"
+        )
+    with col_in2:
+        pasted_text = st.text_area(
+            "או הדבקת טקסט / תקציר / קישור ישיר למסמך",
+            height=135,
+            placeholder="הדבק כאן טקסט מתוך מסמך מדיניות, מאמר אקדמי או תכנית לימודים..."
+        )
+
+    if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary"):
+        if not gemini_client:
+            st.error("יש להגדיר GOOGLE_API_KEY כדי להפעיל את התיוג האוטומטי.")
+        else:
+            source_text = ""
+            if uploaded_pdf:
+                with st.spinner("מחלץ טקסט מקובץ ה-PDF..."):
+                    source_text = extract_text_from_pdf(uploaded_pdf)
+            elif pasted_text.strip():
+                source_text = pasted_text.strip()
+
+            if not source_text:
+                st.warning("אנא העלה קובץ PDF או הדבק טקסט לניתוח.")
+            else:
+                with st.spinner("מנתח את המסמך לפי מתודולוגיית 6 השלבים..."):
+                    try:
+                        extracted = analyze_document_with_gemini(gemini_client, source_text, user_context_note)
+                        st.session_state["draft_record"] = extracted
+                        st.session_state["draft_pdf"] = uploaded_pdf
+                        st.success("הניתוח הושלם! בדוק וערוך את הטיוטה למטה לפני השמירה למאגר.")
+                    except Exception as e:
+                        st.error(f"שגיאה בניתוח המסמך: {e}")
+
+    draft = st.session_state.get("draft_record", {})
+    with st.form("save_record_form"):
+        st.markdown("### פרטי הרשומה לשמירה במאגר")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            f_title = st.text_input("כותרת המסמך *", value=draft.get("כותרת", ""))
+            default_country = draft.get("מדינה", COUNTRIES[0])
+            f_country = st.selectbox("מדינה *", COUNTRIES, index=COUNTRIES.index(default_country) if default_country in COUNTRIES else 0)
+        with c2:
+            default_type = draft.get("סוג_מקור", SOURCE_TYPES[0])
+            f_type = st.selectbox("סוג מקור *", SOURCE_TYPES, index=SOURCE_TYPES.index(default_type) if default_type in SOURCE_TYPES else 0)
+            f_year = st.text_input("שנת פרסום", value=str(draft.get("שנה", datetime.now().year)))
+        with c3:
+            f_publisher = st.text_input("גוף מפרסם / כתב עת", value=draft.get("גוף_מפרסם", ""))
+            default_status = draft.get("סטטוס_סיבתי", EPISTEMIC_STATUS[0])
+            f_status = st.selectbox("סטטוס ביסוס סיבתי *", EPISTEMIC_STATUS, index=EPISTEMIC_STATUS.index(default_status) if default_status in EPISTEMIC_STATUS else 0)
+
+        m1, m2, m3 = st.columns(3)
+        with m1:
+            valid_domains = [d for d in draft.get("תחום_מקצועי", []) if d in DOMAINS]
+            f_domains = st.multiselect("תחום מקצועי", DOMAINS, default=valid_domains or [DOMAINS[0]])
+        with m2:
+            valid_links = [l for l in draft.get("חוליות_בשרשרת", []) if l in CHAIN_LINKS]
+            f_links = st.multiselect("מיקום בשרשרת מדיניות-פרקטיקה", CHAIN_LINKS, default=valid_links)
+        with m3:
+            valid_rel = [r for r in draft.get("רלוונטיות_לישראל", []) if r in ISRAEL_RELEVANCE]
+            f_rel = st.multiselect("רלוונטיות לישראל / י״ג–י״ד", ISRAEL_RELEVANCE, default=valid_rel)
+
+        f_summary = st.text_area("תמצית וממצאים מרכזיים", value=draft.get("תמצית_וממצאים", ""), height=110)
+        f_task = st.text_area("פירוט משימת לומד (AI מול אימות אנושי והערכה)", value=draft.get("משימת_לומד_AI_מול_אדם", ""), height=90)
+        f_israel = st.text_area("השלכות והיתכנות יישום בישראל (משרד החינוך / מכללות י״ג–י״ד)", value=draft.get("השלכות_ליג_יד", ""), height=90)
+        f_apa = st.text_input("ציטוט תקני (APA 7th)", value=draft.get("ציטוט_APA7", ""))
+        f_manual_link = st.text_input("קישור חיצוני (URL) - אופציונלי", value="")
+
+        submitted = st.form_submit_button("💾 שמור רשומה למאגר (Google Sheets & Drive)", type="primary")
+        if submitted:
+            if not f_title.strip():
+                st.error("חובה להזין כותרת למסמך.")
+            else:
+                drive_url = f_manual_link
+                if st.session_state.get("draft_pdf"):
+                    with st.spinner("מעלה קובץ PDF ל-Google Drive..."):
+                        drive_url = upload_pdf_to_drive(drive_service, st.session_state["draft_pdf"])
+
+                next_id = len(df_db) + 1
+                new_row = {
+                    "ID": next_id,
+                    "תאריך_הזנה": datetime.now().strftime("%Y-%m-%d"),
+                    "כותרת": f_title.strip(),
+                    "מדינה": f_country,
+                    "סוג_מקור": f_type,
+                    "שנה": f_year.strip(),
+                    "גוף_מפרסם": f_publisher.strip(),
+                    "תחום_מקצועי": ", ".join(f_domains),
+                    "חוליות_בשרשרת": ", ".join(f_links),
+                    "סטטוס_סיבתי": f_status,
+                    "רלוונטיות_לישראל": ", ".join(f_rel),
+                    "תמצית_וממצאים": f_summary.strip(),
+                    "משימת_לומד_AI_מול_אדם": f_task.strip(),
+                    "השלכות_ליג_יד": f_israel.strip(),
+                    "ציטוט_APA7": f_apa.strip(),
+                    "קישור_Drive": drive_url
+                }
+                save_record(gc, new_row)
+                st.session_state.pop("draft_record", None)
+                st.session_state.pop("draft_pdf", None)
+                st.success(f"הרשומה '{f_title}' נשמרה בהצלחה למאגר!")
+                st.rerun()
+
+with tab_explore:
+    st.subheader("חיתוך ועיון במקורות המאגר")
+
+    if df_db.empty:
+        st.info("המאגר עדיין ריק. עבור ללשונית 'הזנה ותיוג אוטומטי' כדי להוסיף את המקור הראשון (או ייבא את seed_data.csv לגיליון).")
+    else:
+        fc1, fc2, fc3, fc4 = st.columns(4)
+        with fc1:
+            sel_countries = st.multiselect("סינון לפי מדינה", COUNTRIES, default=COUNTRIES)
+        with fc2:
+            sel_types = st.multiselect("סינון לפי סוג מקור", SOURCE_TYPES, default=SOURCE_TYPES)
+        with fc3:
+            sel_link = st.selectbox("חוליה בשרשרת", ["הכל"] + CHAIN_LINKS)
+        with fc4:
+            sel_status = st.multiselect("סטטוס סיבתי", EPISTEMIC_STATUS, default=EPISTEMIC_STATUS)
+
+        search_kw = st.text_input("חיפוש חופשי בכותרת, תמצית או ציטוט", placeholder="הקלד מילת מפתח (למשל: BIBB, מכונות, הערכה, IHK)...")
+
+        filtered_df = df_db[
+            (df_db["מדינה"].isin(sel_countries)) &
+            (df_db["סוג_מקור"].isin(sel_types)) &
+            (df_db["סטטוס_סיבתי"].isin(sel_status))
+        ]
+        if sel_link != "הכל":
+            filtered_df = filtered_df[filtered_df["חוליות_בשרשרת"].str.contains(sel_link, na=False, regex=False)]
+        if search_kw.strip():
+            mask = (
+                filtered_df["כותרת"].astype(str).str.contains(search_kw, case=False, na=False) |
+                filtered_df["תמצית_וממצאים"].astype(str).str.contains(search_kw, case=False, na=False) |
+                filtered_df["ציטוט_APA7"].astype(str).str.contains(search_kw, case=False, na=False)
+            )
+            filtered_df = filtered_df[mask]
+
+        st.markdown(f"**מוצגות {len(filtered_df)} רשומות מתוך {len(df_db)}:**")
+        st.dataframe(filtered_df, use_container_width=True, hide_index=True)
+
+        exp1, exp2 = st.columns(2)
+        with exp1:
+            docx_bytes = export_to_docx(filtered_df, st.session_state.get("last_ai_analysis", ""))
+            st.download_button(
+                label="📄 ייצוא החתך לקובץ Word (.docx)",
+                data=docx_bytes,
+                file_name=f"VET_AI_Review_{datetime.now().strftime('%Y%m%d')}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        with exp2:
+            csv_bytes = filtered_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+            st.download_button(
+                label="📊 ייצוא החתך ל-CSV (לניתוח חיצוני)",
+                data=csv_bytes,
+                file_name=f"VET_AI_Data_{datetime.now().strftime('%Y%m%d')}.csv",
+                mime="text/csv"
+            )
+
+        st.session_state["active_filtered_df"] = filtered_df
+
+with tab_ai:
+    st.subheader("🤖 סוכן חיתוך והשוואה מבוסס-מאגר (Grounded Research Analyst)")
+    st.markdown("הסוכן מנתח **אך ורק את הרשומות המסוננות בלשונית 'סינון ועיון'** (כדי למנוע הזיות ולשמור על תוקף אקדמי).")
+
+    active_df = st.session_state.get("active_filtered_df", df_db)
+    st.info(f"היקף הניתוח הנוכחי: **{len(active_df)} רשומות** מתוך המאגר.")
+
+    preset_queries = {
+        "בחר תבנית ניתוח מוכנה (או כתוב שאלה חופשית למטה)...": "",
+        "השוואת מנגנוני הערכה ובחינות בין המדינות": "השווה בין מנגנוני ההערכה והבחינות (חוליה 5) בכל המדינות המופיעות בחתך. כיצד מפרידים בין תוצר AI למיומנות עצמאית של הלומד?",
+        "מיפוי פערי מדיניות-פרקטיקה (Policy-to-Practice Gaps)": "זהה היכן בשרשרת (חוליות 1 עד 6) קיימים פערים מתועדים או קשרים משוערים בלבד, והסבר מה המשמעות להצעת הדוקטורט.",
+        "גזירת המלצות יישומיות למכללות י״ג–י״ד בישראל": "סכם את הממצאים הרלוונטיים ביותר למכללות י״ג–י״ד ולמגמות הטכנולוגיות של משרד החינוך בישראל, תוך הפרדה בין מה שניתן ליישם מיידית לבין מה שדורש החלטת מפמ״ר/מה״ט.",
+        "כתיבת פסקת סקירת ספרות משווה (טיוטה להצעת מחקר)": "כתוב טיוטה אקדמית רציפה של סקירת ספרות השוואתית המבוססת על הרשומות הללו, כולל הפניות מדויקות למקורות."
+    }
+
+    chosen_preset = st.selectbox("תבניות שאילתה לדוקטורט:", list(preset_queries.keys()))
+    user_q = st.text_area(
+        "שאלת המחקר / בקשת הניתוח:",
+        value=preset_queries[chosen_preset],
+        height=100,
+        placeholder="למשל: השווה בין התפקיד של גופי תעשייה (כמו IHK בגרמניה ו-SBB בהולנד) לבין המצב בישראל..."
+    )
+
+    if st.button("🔍 הפעל ניתוח השוואתי", type="primary"):
+        if active_df.empty:
+            st.warning("אין רשומות בחתך הנוכחי לניתוח.")
+        elif not gemini_client:
+            st.error("חסר GOOGLE_API_KEY.")
+        elif not user_q.strip():
+            st.warning("אנא הזן שאלת ניתוח.")
+        else:
+            with st.spinner("מבצע הצלבה וניתוח עומק על הרשומות המסוננות..."):
+                try:
+                    analysis_res = query_filtered_database(gemini_client, active_df, user_q.strip())
+                    st.session_state["last_ai_analysis"] = analysis_res
+                    st.markdown("---")
+                    st.markdown(analysis_res)
+                except Exception as e:
+                    st.error(f"שגיאה בהרצת הניתוח: {e}")
+
+with tab_gaps:
+    st.subheader("📊 מפת כיסוי ופערים מחקריים (מדינה × חוליה בשרשרת)")
+    if df_db.empty:
+        st.info("הוסף רשומות למאגר כדי לראות את מפת הכיסוי המחקרי.")
+    else:
+        matrix_rows = []
+        for country in COUNTRIES[:4]:
+            c_df = df_db[df_db["מדינה"] == country]
+            row_counts = {"מדינה": country}
+            for link in CHAIN_LINKS:
+                count = c_df["חוליות_בשרשרת"].astype(str).str.contains(link, na=False, regex=False).sum()
+                row_counts[link] = int(count)
+            matrix_rows.append(row_counts)
+
+        df_matrix = pd.DataFrame(matrix_rows).set_index("מדינה")
+        fig = px.imshow(
+            df_matrix,
+            text_auto=True,
+            aspect="auto",
+            color_continuous_scale="Blues",
+            labels=dict(x="חוליה בשרשרת המדיניות–פרקטיקה", y="מדינה", color="מספר מקורות")
+        )
+        fig.update_layout(title="התפלגות המקורות במאגר לפי מדינה וחוליה בשרשרת")
+        st.plotly_chart(fig, use_container_width=True)
+        st.caption("תאים עם ערך 0 או 1 מצביעים על פערים מחקריים (Research Gaps) שניתן להדגיש בהצעת הדוקטורט.")
