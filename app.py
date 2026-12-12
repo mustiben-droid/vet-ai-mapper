@@ -724,7 +724,7 @@ with tab_ingest:
         ]
         f_links = st.multiselect("חוליות בשרשרת (0 עד 6):", options=CHAIN_LINKS, default=default_links)
 
-       f_summary = st.text_area("תמצית וממצאים:", value=draft.get("תמצית_וממצאים", ""), height=110)
+        f_summary = st.text_area("תמצית וממצאים:", value=draft.get("תמצית_וממצאים", ""), height=110)
         f_rel_il = st.text_area("רלוונטיות לישראל:", value=draft.get("רלוונטיות_לישראל", ""), height=80)
 
         c_task1, c_task2 = st.columns(2)
