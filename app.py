@@ -689,15 +689,15 @@ with tab_ingest:
             "הדבקת טקסט / תקציר / קישור ישיר למסמך (URL):",
             height=130,
             placeholder="הדבק כתובת URL או את הטקסט המלא של המסמך...",
-        )
-    with col_in2:
+            
+      with col_in2:
         uploaded_pdf = st.file_uploader("העלאת קובץ PDF (יישמר אוטומטית ב-Drive):", type=["pdf"])
         user_hint = st.text_input(
             "הערת הכוונה ל-AI (אופציונלי):",
             placeholder="למשל: חוזר מפמר מכטרוניקה או מאמר על BIBB בגרמניה",
-       
+        )
 
-       analysis_mode = st.radio(
+    analysis_mode = st.radio(
         "מצב ניתוח:",
         options=["ניתוח מקור מחקר / מדיניות כללי", "סריקת סילבוס / תכנית לימודים (בדיקת A1–A4)"],
         horizontal=True,
