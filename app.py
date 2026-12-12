@@ -389,12 +389,34 @@ def load_expert_persona() -> str:
         )
 
 
-def analyze_document_with_gemini(client, text_content: str, hint: str = "", source_url: str = "") -> dict:
+def analyze_document_with_gemini(
+    client,
+    text_content: str,
+    hint: str = "",
+    source_url: str = "",
+    analysis_mode: str = "ניתוח מקור מחקר / מדיניות כללי",
+) -> dict:
     persona = load_expert_persona()
+    syllabus_instructions = ""
+    char_limit = 28000
+
+    if "סריקת סילבוס" in analysis_mode:
+        char_limit = 100000
+        syllabus_instructions = """
+מצב עבודה פעיל: סריקת סילבוס / תכנית לימודים (גרמניה, הולנד, סינגפור או ישראל).
+1. חובה להתחיל את השדה "משימת_לומד_AI_מול_אדם" באחת מארבע תגיות הסיווג הבאות:
+   - [A1] AI כתוכן לימוד (Teaching about AI – מודול על למידת מכונה, ראייה ממוחשבת או ניתוח נתונים).
+   - [A2] AI ככלי הוראה/למידה (Teaching with AI – הלומד או המורה משתמשים בכלי AI במשימה הנדסית).
+   - [A3] AI כסוגיית הערכה ויושרה (Assessment & Integrity – כללי שימוש מותר/אסור בבחינות ופרויקטים).
+   - [A4] מונח סמוך בלבד ללא אזכור AI מפורש (כגון Industrie 4.0, Digitalisierung, Datenanalyse, Assistenzsysteme, Predictive Maintenance).
+2. בשדה "הערות_חוקר" ציין במפורש: שכבת המסמך (ארצי / אזורי / מוסדי / מסגרת כשירויות), מידת המחייבות (תקנה מחייבת / המלצה מנחה), והגבלת שנה אם המסמך פורסם לפני 2022.
+3. בשדה "ציטוט_מקורי_ועמוד" הבא ציטוט מילולי מדויק בשפת המקור הכולל את תגית העמוד ([עמוד X]) או סעיף/Lernfeld. אם לא מופיע אזכור AI בטקסט, כתוב במפורש "לא נמצא אזכור AI מפורש במסמך" ואל תסיק על הפרקטיקה בכיתה.
+"""
+
     prompt = f"""
 נתח את הטקסט הבא לפי הסכמה של מאגר הדוקטורט (vet-AI-master) והחזר אובייקט JSON תקני בלבד (ללא סימני ```json).
 הקפד על כללי האמינות: אל תמציא DOI, שנה, מחברים או ציטוט מילולי שלא מופיע בטקסט; אם פרט חסר, כתוב "לא צוין במקור".
-
+{syllabus_instructions}
 הערת הכוונה מהחוקר: {hint or "אין"}
 קישור מקור (אם קיים): {source_url or "לא צוין"}
 
@@ -410,7 +432,7 @@ def analyze_document_with_gemini(client, text_content: str, hint: str = "", sour
 - "סטטוס_סיבתי": בחר אחד מתוך {CAUSAL_STATUSES}
 - "רלוונטיות_לישראל": הסבר ממוקד על הזיקה לחטיבה העליונה הטכנולוגית או למכללות י"ג–י"ד של מה"ט
 - "תמצית_וממצאים": סיכום אקדמי מובנה (4-6 משפטים) המבחין בין מדיניות מוצהרת לעדות אמפירית
-- "משימת_לומד_AI_מול_אדם": מה מבצע ה-AI ומה נדרש מהלומד לאמת או לבצע בעצמו
+- "משימת_לומד_AI_מול_אדם": מה מבצע ה-AI ומה נדרש מהלומד לאמת או לבצע בעצמו (בסילבוס: חובה לפתוח בתגית [A1] / [A2] / [A3] / [A4])
 - "השלכות_ליג_יד": משמעויות פדגוגיות, הערכתיות ותעסוקתיות להנדסאים וטכנאים בישראל
 - "ציטוט_APA7": ציטוט תקני מלא בפורמט APA 7
 - "שפת_מקור": השפה שבה נכתב המקור (עברית / אנגלית / גרמנית / הולנדית)
@@ -418,7 +440,7 @@ def analyze_document_with_gemini(client, text_content: str, hint: str = "", sour
 - "הערות_חוקר": הערות מתודולוגיות ראשוניות (קשיים שזוהו לפי הטקסונומיה ופערים לבדיקה)
 
 טקסט המסמך לניתוח:
-{text_content[:28000]}
+{text_content[:char_limit]}
 """
     raw_text = generate_with_fallback(
         client,
@@ -682,7 +704,11 @@ with tab_ingest:
             with st.spinner("מחלץ טקסט ומנתח את המקור לפי סכמת המחקר..."):
                 extracted_text = ""
                 detected_url = ""
-
+analysis_mode = st.radio(
+            "מצב ניתוח:",
+            options=["ניתוח מקור מחקר / מדיניות כללי", "סריקת סילבוס / תכנית לימודים (בדיקת A1–A4)"],
+            horizontal=True,
+        )
                 if uploaded_pdf is not None:
                     extracted_text = extract_text_from_pdf(uploaded_pdf)
                     st.session_state["pending_pdf"] = uploaded_pdf
@@ -690,6 +716,14 @@ with tab_ingest:
                     detected_url, extracted_text = extract_text_from_url(raw_input.strip(), gemini_client)
                 else:
                     extracted_text = raw_input.strip()
+
+                # כאן מדביקים את הקריאה המעודכנת עם analysis_mode:
+                ai_result = analyze_document_with_gemini(
+                    gemini_client,
+                    extracted_text,
+                    detected_url,
+                    analysis_mode=analysis_mode,
+                )
 
                 if not extracted_text:
                     st.warning("לא ניתן היה לחלץ טקסט אוטומטית מהקישור. הדבק את הטקסט ידנית או העלה קובץ PDF.")
