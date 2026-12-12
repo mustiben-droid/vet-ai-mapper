@@ -20,6 +20,7 @@ from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
 from pypdf import PdfReader
+from pyzotero import zotero
 
 # ==========================================
 # 1. הגדרות עמוד וסגנון RTL
