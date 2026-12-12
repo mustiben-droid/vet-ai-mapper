@@ -412,8 +412,12 @@ def analyze_document_with_gemini(client, text_content: str, hint: str = "", sour
             temperature=0.1,
         ),
     )
-    cleaned_json = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip())
-    return json.loads(cleaned_json)
+    cleaned_json = re.sub(r"```json|```", "", raw_text).strip()
+    start_idx = cleaned_json.find("{")
+    if start_idx == -1:
+        raise ValueError("המודל לא החזיר אובייקט JSON תקין.")
+    parsed_obj, _ = json.JSONDecoder().raw_decode(cleaned_json[start_idx:])
+    return parsed_obj
 
 
 def consult_research_analyst(
