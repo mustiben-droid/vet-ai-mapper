@@ -689,8 +689,8 @@ with tab_ingest:
             "הדבקת טקסט / תקציר / קישור ישיר למסמך (URL):",
             height=130,
             placeholder="הדבק כתובת URL או את הטקסט המלא של המסמך...",
-            
-      with col_in2:
+        )
+    with col_in2:
         uploaded_pdf = st.file_uploader("העלאת קובץ PDF (יישמר אוטומטית ב-Drive):", type=["pdf"])
         user_hint = st.text_input(
             "הערת הכוונה ל-AI (אופציונלי):",
@@ -735,7 +735,9 @@ with tab_ingest:
                         st.success("הניתוח הושלם! בדוק את הפרטים בטופס למטה ולחץ שמור.")
                     except Exception as e:
                         st.error(f"שגיאה בניתוח המסמך: {e}")
+                        
     st.divider()
+    
     st.subheader("פרטי הרשומה לשמירה במאגר (22 עמודות)")
     draft = st.session_state.get("draft_record", {})
 
