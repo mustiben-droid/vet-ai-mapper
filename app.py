@@ -704,7 +704,8 @@ with tab_ingest:
             with st.spinner("מחלץ טקסט ומנתח את המקור לפי סכמת המחקר..."):
                 extracted_text = ""
                 detected_url = ""
-    analysis_mode = st.radio(
+                
+        analysis_mode = st.radio(
             "מצב ניתוח:",
             options=["ניתוח מקור מחקר / מדיניות כללי", "סריקת סילבוס / תכנית לימודים (בדיקת A1–A4)"],
             horizontal=True,
