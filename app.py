@@ -641,4 +641,5 @@ with tab_ingest:
         uploaded_pdf = st.file_uploader("העלאת קובץ PDF (יישמר אוטומטית ב-Drive):", type=["pdf"])
         user_hint = st.text_input(
             "הערת הכוונה ל-AI (אופציונלי):",
-            placeholder="למשל: חוזר
+            placeholder='למשל: חוזר מפמ"ר מכטרוניקה תשפ"ו או מאמר על BIBB בגרמניה',
+        )
