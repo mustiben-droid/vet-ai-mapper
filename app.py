@@ -106,25 +106,41 @@ def get_secret(*keys, default=""):
 @st.cache_resource
 def init_google_clients():
     sa_info = None
-    if "GCP_SERVICE_ACCOUNT" in st.secrets:
-        raw_sa = st.secrets["GCP_SERVICE_ACCOUNT"]
-        sa_info = dict(raw_sa) if not isinstance(raw_sa, str) else json.loads(raw_sa)
-    elif "gcp_service_account" in st.secrets:
-        raw_sa = st.secrets["gcp_service_account"]
-        sa_info = dict(raw_sa) if not isinstance(raw_sa, str) else json.loads(raw_sa)
+
+    for b64_key in ["GDRIVE_SERVICE_ACCOUNT_B64", "GCP_SERVICE_ACCOUNT_B64", "SERVICE_ACCOUNT_B64"]:
+        val = get_secret(b64_key)
+        if val:
+            try:
+                decoded_str = base64.b64decode(str(val).strip()).decode("utf-8")
+                sa_info = json.loads(decoded_str)
+                break
+            except Exception as e:
+                st.error(f"שגיאה בפענוח {b64_key}: {e}")
+                return None, None
 
     if not sa_info:
+        for key_name in ["GCP_SERVICE_ACCOUNT", "gcp_service_account", "service_account"]:
+            if key_name in st.secrets:
+                raw_sa = st.secrets[key_name]
+                sa_info = dict(raw_sa) if not isinstance(raw_sa, str) else json.loads(raw_sa)
+                break
+
+    if not sa_info:
+        st.error(f"לא זוהה מפתח חשבון שירות. המפתחות הקיימים ב-Secrets: {list(st.secrets.keys())}")
         return None, None
 
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive",
-    ]
-    creds = Credentials.from_service_account_info(sa_info, scopes=scopes)
-    gc = gspread.authorize(creds)
-    drive_service = build("drive", "v3", credentials=creds)
-    return gc, drive_service
-
+    try:
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ]
+        creds = Credentials.from_service_account_info(sa_info, scopes=scopes)
+        gc = gspread.authorize(creds)
+        drive_service = build("drive", "v3", credentials=creds)
+        return gc, drive_service
+    except Exception as e:
+        st.error(f"שגיאה באימות מול Google Cloud: {e}")
+        return None, None
 
 @st.cache_resource
 def init_gemini_client():
