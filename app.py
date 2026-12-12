@@ -695,24 +695,21 @@ with tab_ingest:
         user_hint = st.text_input(
             "הערת הכוונה ל-AI (אופציונלי):",
             placeholder="למשל: חוזר מפמר מכטרוניקה או מאמר על BIBB בגרמניה",
-        )
+       
 
-    if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary"):
+       analysis_mode = st.radio(
+        "מצב ניתוח:",
+        options=["ניתוח מקור מחקר / מדיניות כללי", "סריקת סילבוס / תכנית לימודים (בדיקת A1–A4)"],
+        horizontal=True,
+    )
+
+    if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary", use_container_width=True):
         if not gemini_client:
             st.error("חסר מפתח GOOGLE_API_KEY בהגדרות Secrets של האפליקציה.")
         else:
             with st.spinner("מחלץ טקסט ומנתח את המקור לפי סכמת המחקר..."):
                 extracted_text = ""
                 detected_url = ""
-                
-        analysis_mode = st.radio(
-            "מצב ניתוח:",
-            options=["ניתוח מקור מחקר / מדיניות כללי", "סריקת סילבוס / תכנית לימודים (בדיקת A1–A4)"],
-            horizontal=True,
-        )
-
-        if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary", use_container_width=True):
-            with st.spinner("מנתח את המקור ומחלץ שדות..."):
                 if uploaded_pdf is not None:
                     extracted_text = extract_text_from_pdf(uploaded_pdf)
                     st.session_state["pending_pdf"] = uploaded_pdf
@@ -722,7 +719,7 @@ with tab_ingest:
                     extracted_text = raw_input.strip()
 
                 if not extracted_text:
-                    st.warning("לא ניתן היה לחלץ טקסט אוטומטית מהקישור. הדבק את הטקסט ידנית או העלה קובץ PDF.")
+                    st.warning("לא ניתן היה לחלץ טקסט אוטומטית מהקישור או מה-PDF. הדבק את הטקסט ידנית.")
                 else:
                     try:
                         parsed_data = analyze_document_with_gemini(
