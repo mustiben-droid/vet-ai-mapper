@@ -740,13 +740,18 @@ with tab_ingest:
         f_apa = st.text_input("ציטוט APA 7:", value=draft.get("ציטוט_APA7", ""))
         f_quote = st.text_input("ציטוט מקורי קצר + עמוד:", value=draft.get("ציטוט_מקורי_ועמוד", ""))
 
-        c_meta1, c_meta2, c_meta3 = st.columns([2, 2, 1])
+        c_meta1, c_meta2 = st.columns([3, 1])
         with c_meta1:
             f_orig_url = st.text_input("קישור מקור מקורי (URL):", value=draft.get("קישור_מקור_מקורי", ""))
         with c_meta2:
-            f_notes = st.text_input("הערות חוקר:", value=draft.get("הערות_חוקר", ""))
-        with c_meta3:
             f_verified = st.selectbox("אומת ידנית?", options=["לא", "כן"], index=0)
+
+        f_notes = st.text_area(
+            "הערות חוקר:",
+            value=draft.get("הערות_חוקר", ""),
+            height=100,
+            placeholder="כתוב כאן הערות מתודולוגיות, זיקה לפרק מסוים בדוקטורט או דגשים להמשך...",
+        )
 
         submitted = st.form_submit_button("💾 שמור רשומה למאגר (Google Sheets & Drive)", type="primary")
         if submitted:
