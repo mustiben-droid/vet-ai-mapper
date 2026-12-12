@@ -90,6 +90,8 @@ CAUSAL_STATUSES = ["מתועד", "משוער", "טרם אותר"]
 
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
+DEFAULT_ZOTERO_COLLECTION = "HACT5MW3"
+
 # ==========================================
 # 3. חיבורים ל-Secrets, Google APIs, Gemini ו-Zotero
 # ==========================================
@@ -236,18 +238,26 @@ def load_zotero_collections(_zot) -> dict:
     try:
         cols = _zot.collections()
         return {c["data"]["name"]: c["key"] for c in cols}
-    except Exception:
+    except Exception as e:
+        st.error(
+            f"שגיאה בחיבור ל-Zotero (בדוק ש-ZOTERO_USER_ID הוא המספר ולא שם המשתמש, ושלמפתח יש הרשאת קריאה): {e}"
+        )
         return {}
 
 
-def fetch_zotero_items(_zot, collection_key: str = "", limit: int = 25) -> list[dict]:
+def fetch_zotero_items(_zot, collection_key: str = DEFAULT_ZOTERO_COLLECTION, limit: int = 50) -> list[dict]:
     if not _zot:
         return []
-    raw_items = (
-        _zot.collection_items(collection_key, limit=limit)
-        if collection_key
-        else _zot.top(limit=limit)
-    )
+    try:
+        raw_items = (
+            _zot.collection_items(collection_key, limit=limit)
+            if collection_key
+            else _zot.items(limit=limit)
+        )
+    except Exception as e:
+        st.error(f"שגיאה בשליפת פריטים מ-Zotero: {e}")
+        return []
+
     parsed = []
     for it in raw_items:
         data = it.get("data", {})
@@ -635,11 +645,86 @@ with tab_ingest:
         raw_input = st.text_area(
             "הדבקת טקסט / תקציר / קישור ישיר למסמך (URL):",
             height=130,
-            placeholder="הדבק כתובת URL (למשל https://...) או את הטקסט המלא של המסמך...",
+            placeholder="הדבק כתובת URL או את הטקסט המלא של המסמך...",
         )
     with col_in2:
         uploaded_pdf = st.file_uploader("העלאת קובץ PDF (יישמר אוטומטית ב-Drive):", type=["pdf"])
         user_hint = st.text_input(
             "הערת הכוונה ל-AI (אופציונלי):",
-            placeholder='למשל: חוזר מפמ"ר מכטרוניקה תשפ"ו או מאמר על BIBB בגרמניה',
+            placeholder="למשל: חוזר מפמר מכטרוניקה או מאמר על BIBB בגרמניה",
         )
+
+    if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary"):
+        if not gemini_client:
+            st.error("חסר מפתח GOOGLE_API_KEY בהגדרות Secrets של האפליקציה.")
+        else:
+            with st.spinner("מחלץ טקסט ומנתח את המקור לפי סכמת המחקר..."):
+                extracted_text = ""
+                detected_url = ""
+
+                if uploaded_pdf is not None:
+                    extracted_text = extract_text_from_pdf(uploaded_pdf)
+                    st.session_state["pending_pdf"] = uploaded_pdf
+                elif raw_input.strip().startswith(("http://", "https://")):
+                    detected_url, extracted_text = extract_text_from_url(raw_input.strip(), gemini_client)
+                else:
+                    extracted_text = raw_input.strip()
+
+                if not extracted_text:
+                    st.warning("לא ניתן היה לחלץ טקסט אוטומטית מהקישור. הדבק את הטקסט ידנית או העלה קובץ PDF.")
+                else:
+                    try:
+                        parsed_data = analyze_document_with_gemini(
+                            gemini_client,
+                            extracted_text,
+                            hint=user_hint,
+                            source_url=detected_url,
+                        )
+                        parsed_data["קישור_מקור_מקורי"] = detected_url
+                        parsed_data["אומת_ידנית"] = "לא"
+                        st.session_state["draft_record"] = parsed_data
+                        st.success("הניתוח הושלם! בדוק את הפרטים בטופס למטה ולחץ שמור.")
+                    except Exception as e:
+                        st.error(f"שגיאה בניתוח המסמך: {e}")
+
+    st.divider()
+    st.subheader("פרטי הרשומה לשמירה במאגר (22 עמודות)")
+    draft = st.session_state.get("draft_record", {})
+
+    with st.form("save_record_form"):
+        f1, f2, f3 = st.columns([3, 1, 1])
+        with f1:
+            f_title = st.text_input("כותרת:", value=draft.get("כותרת", ""))
+        with f2:
+            c_idx = COUNTRIES.index(draft["מדינה"]) if draft.get("מדינה") in COUNTRIES else 0
+            f_country = st.selectbox("מדינה:", options=COUNTRIES, index=c_idx)
+        with f3:
+            f_year = st.text_input("שנה:", value=str(draft.get("שנה", "")))
+
+        f4, f5, f6 = st.columns([2, 2, 1])
+        with f4:
+            st_idx = SOURCE_TYPES.index(draft["סוג_מקור"]) if draft.get("סוג_מקור") in SOURCE_TYPES else 0
+            f_source_type = st.selectbox("סוג מקור:", options=SOURCE_TYPES, index=st_idx)
+        with f5:
+            f_publisher = st.text_input("גוף מפרסם:", value=draft.get("גוף_מפרסם", ""))
+        with f6:
+            f_doi = st.text_input("DOI:", value=draft.get("DOI", ""))
+
+        f7, f8, f9 = st.columns([2, 1, 1])
+        with f7:
+            f_domain = st.text_input("תחום מקצועי:", value=draft.get("תחום_מקצועי", ""))
+        with f8:
+            cs_idx = CAUSAL_STATUSES.index(draft["סטטוס_סיבתי"]) if draft.get("סטטוס_סיבתי") in CAUSAL_STATUSES else 0
+            f_causal = st.selectbox("סטטוס ביסוס:", options=CAUSAL_STATUSES, index=cs_idx)
+        with f9:
+            f_lang = st.text_input("שפת מקור:", value=draft.get("שפת_מקור", ""))
+
+        default_links = [
+            lnk for lnk in CHAIN_LINKS if lnk in str(draft.get("חוליות_בשרשרת", ""))
+        ]
+        f_links = st.multiselect("חוליות בשרשרת (0 עד 6):", options=CHAIN_LINKS, default=default_links)
+
+        f_summary = st.text_area("תמצית וממצאים:", value=draft.get("תמצית_וממצאים", ""), height=110)
+        f_rel_il = st.text_area("רלוונטיות לישראל:", value=draft.get("רלוונטיות_לישראל", ""), height=80)
+
+        c_task1, c_task2 = st.
