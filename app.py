@@ -709,6 +709,9 @@ analysis_mode = st.radio(
             options=["ניתוח מקור מחקר / מדיניות כללי", "סריקת סילבוס / תכנית לימודים (בדיקת A1–A4)"],
             horizontal=True,
         )
+
+        if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary", use_container_width=True):
+            with st.spinner("מנתח את המקור ומחלץ שדות..."):
                 if uploaded_pdf is not None:
                     extracted_text = extract_text_from_pdf(uploaded_pdf)
                     st.session_state["pending_pdf"] = uploaded_pdf
@@ -716,14 +719,6 @@ analysis_mode = st.radio(
                     detected_url, extracted_text = extract_text_from_url(raw_input.strip(), gemini_client)
                 else:
                     extracted_text = raw_input.strip()
-
-                # כאן מדביקים את הקריאה המעודכנת עם analysis_mode:
-                ai_result = analyze_document_with_gemini(
-                    gemini_client,
-                    extracted_text,
-                    detected_url,
-                    analysis_mode=analysis_mode,
-                )
 
                 if not extracted_text:
                     st.warning("לא ניתן היה לחלץ טקסט אוטומטית מהקישור. הדבק את הטקסט ידנית או העלה קובץ PDF.")
@@ -734,6 +729,7 @@ analysis_mode = st.radio(
                             extracted_text,
                             hint=user_hint,
                             source_url=detected_url,
+                            analysis_mode=analysis_mode,
                         )
                         parsed_data["קישור_מקור_מקורי"] = detected_url
                         parsed_data["אומת_ידנית"] = "לא"
@@ -741,7 +737,6 @@ analysis_mode = st.radio(
                         st.success("הניתוח הושלם! בדוק את הפרטים בטופס למטה ולחץ שמור.")
                     except Exception as e:
                         st.error(f"שגיאה בניתוח המסמך: {e}")
-
     st.divider()
     st.subheader("פרטי הרשומה לשמירה במאגר (22 עמודות)")
     draft = st.session_state.get("draft_record", {})
