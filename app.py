@@ -727,4 +727,8 @@ with tab_ingest:
         f_summary = st.text_area("תמצית וממצאים:", value=draft.get("תמצית_וממצאים", ""), height=110)
         f_rel_il = st.text_area("רלוונטיות לישראל:", value=draft.get("רלוונטיות_לישראל", ""), height=80)
 
-        c_task1, c_task2 = st.
+       c_task1, c_task2 = st.columns(2)
+        with c_task1:
+            f_ai_human = st.text_area("משימת לומד: AI מול אדם:", value=draft.get("משימת_לומד_AI_מול_אדם", ""), height=90)
+        with c_task2:
+            f_13_14 = st.text_area("השלכות לי״ג–י״ד (מה״ט):", value=draft.get("השלכות_ליג_יד", ""), height=90)
