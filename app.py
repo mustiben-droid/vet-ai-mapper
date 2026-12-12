@@ -12,8 +12,8 @@ import trafilatura
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import nsdecls, qn
-from docx.shared import Inches, Pt, RGBColor
+from docx.oxml.ns import nsdecls
+from docx.shared import Pt
 from google import genai
 from google.genai import types
 from google.oauth2.service_account import Credentials
@@ -91,7 +91,7 @@ CAUSAL_STATUSES = ["מתועד", "משוער", "טרם אותר"]
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
 # ==========================================
-# 3. חיבורים ל-Secrets, Google APIs ו-Gemini
+# 3. חיבורים ל-Secrets, Google APIs, Gemini ו-Zotero
 # ==========================================
 def get_secret(*keys, default=""):
     for k in keys:
@@ -131,6 +131,15 @@ def init_gemini_client():
     return genai.Client(api_key=api_key)
 
 
+@st.cache_resource
+def init_zotero_client():
+    uid = get_secret("ZOTERO_USER_ID")
+    api_key = get_secret("ZOTERO_API_KEY")
+    if not (uid and api_key):
+        return None
+    return zotero.Zotero(str(uid).strip(), "user", str(api_key).strip())
+
+
 def generate_with_fallback(client, contents, config=None) -> str:
     last_err = None
     for model_name in GEMINI_MODELS:
@@ -149,7 +158,7 @@ def generate_with_fallback(client, contents, config=None) -> str:
 
 
 # ==========================================
-# 4. פונקציות גיליונות, Drive וחילוץ טקסט
+# 4. פונקציות גיליונות, Drive, Zotero וחילוץ טקסט
 # ==========================================
 @st.cache_data(ttl=60)
 def load_master_data(_gc) -> pd.DataFrame:
@@ -218,6 +227,51 @@ def append_to_staging(_gc, item_dict: dict):
     ordered_row = [str(item_dict.get(col, "")) for col in STAGING_COLUMNS]
     ws.append_row(ordered_row, value_input_option="USER_ENTERED")
     load_staging_queue.clear()
+
+
+@st.cache_data(ttl=120)
+def load_zotero_collections(_zot) -> dict:
+    if not _zot:
+        return {}
+    try:
+        cols = _zot.collections()
+        return {c["data"]["name"]: c["key"] for c in cols}
+    except Exception:
+        return {}
+
+
+def fetch_zotero_items(_zot, collection_key: str = "", limit: int = 25) -> list[dict]:
+    if not _zot:
+        return []
+    raw_items = (
+        _zot.collection_items(collection_key, limit=limit)
+        if collection_key
+        else _zot.top(limit=limit)
+    )
+    parsed = []
+    for it in raw_items:
+        data = it.get("data", {})
+        if data.get("itemType") in ("attachment", "note"):
+            continue
+        creators = data.get("creators", [])
+        authors = [
+            f"{c.get('firstName', '')} {c.get('lastName', '')}".strip() or c.get("name", "")
+            for c in creators[:4]
+        ]
+        year_match = re.search(r"\d{4}", str(data.get("date", "")))
+        parsed.append(
+            {
+                "zotero_key": data.get("key", ""),
+                "כותרת": data.get("title", "ללא כותרת"),
+                "מחברים_או_גוף": ", ".join([a for a in authors if a]) or "לא צוין",
+                "שנה": year_match.group(0) if year_match else "",
+                "DOI": data.get("DOI", ""),
+                "קישור": data.get("url", ""),
+                "תקציר": data.get("abstractNote", ""),
+                "מקור_איתור": "Zotero",
+            }
+        )
+    return parsed
 
 
 def upload_pdf_to_drive(drive_service, uploaded_file) -> str:
@@ -517,11 +571,12 @@ def build_word_report(df_export: pd.DataFrame, ai_synthesis: str = "") -> io.Byt
 # ==========================================
 gc, drive_service = init_google_clients()
 gemini_client = init_gemini_client()
+zot_client = init_zotero_client()
 df_db = load_master_data(gc)
 
 with st.sidebar:
     st.title("🎓 VET-AI Mapper")
-    st.caption("ענף: ai-research-agent | 22 עמודות | 7 חוליות")
+    st.caption("ענף: ai-research-agent | 22 עמודות | 7 חוליות | Zotero")
     st.divider()
 
     st.subheader("סינון מאגר פעיל")
@@ -553,9 +608,10 @@ with st.sidebar:
     st.session_state["active_filtered_df"] = filtered_df
     st.metric("רשומות מוצגות", f"{len(filtered_df)} / {len(df_db)}")
 
-    if st.button("🔄 רענן נתונים מהגיליון", use_container_width=True):
+    if st.button("🔄 רענן נתונים מהגיליון ומ-Zotero", use_container_width=True):
         load_master_data.clear()
         load_staging_queue.clear()
+        load_zotero_collections.clear()
         st.rerun()
 
 tab_ingest, tab_db, tab_ai, tab_discover, tab_gaps = st.tabs(
@@ -563,7 +619,7 @@ tab_ingest, tab_db, tab_ai, tab_discover, tab_gaps = st.tabs(
         "📥 קליטה וניתוח מקור",
         "📚 מאגר וייצוא Word",
         "🤖 סוכן תחקירן מומחה",
-        "🔎 גילוי מקורות ותור קריאה",
+        "🔎 גילוי מקורות ו-Zotero",
         "📊 מפת פערים (7 חוליות)",
     ]
 )
@@ -585,312 +641,4 @@ with tab_ingest:
         uploaded_pdf = st.file_uploader("העלאת קובץ PDF (יישמר אוטומטית ב-Drive):", type=["pdf"])
         user_hint = st.text_input(
             "הערת הכוונה ל-AI (אופציונלי):",
-            placeholder="למשל: חוזר מפמ\"ר מכטרוניקה תשפ\"ו או מאמר על BIBB בגרמניה",
-        )
-
-    if st.button("✨ נתח וסווג אוטומטית בעזרת Gemini", type="primary"):
-        if not gemini_client:
-            st.error("חסר מפתח GOOGLE_API_KEY בהגדרות Secrets של האפליקציה.")
-        else:
-            with st.spinner("מחלץ טקסט ומנתח את המקור לפי סכמת המחקר..."):
-                extracted_text = ""
-                detected_url = ""
-
-                if uploaded_pdf is not None:
-                    extracted_text = extract_text_from_pdf(uploaded_pdf)
-                    st.session_state["pending_pdf"] = uploaded_pdf
-                elif raw_input.strip().startswith(("http://", "https://")):
-                    detected_url, extracted_text = extract_text_from_url(raw_input.strip(), gemini_client)
-                else:
-                    extracted_text = raw_input.strip()
-
-                if not extracted_text:
-                    st.warning("לא ניתן היה לחלץ טקסט אוטומטית מהקישור. הדבק את הטקסט ידנית או העלה קובץ PDF.")
-                else:
-                    try:
-                        parsed_data = analyze_document_with_gemini(
-                            gemini_client,
-                            extracted_text,
-                            hint=user_hint,
-                            source_url=detected_url,
-                        )
-                        parsed_data["קישור_מקור_מקורי"] = detected_url
-                        parsed_data["אומת_ידנית"] = "לא"
-                        st.session_state["draft_record"] = parsed_data
-                        st.success("הניתוח הושלם! בדוק את הפרטים בטופס למטה ולחץ שמור.")
-                    except Exception as e:
-                        st.error(f"שגיאה בניתוח המסמך: {e}")
-
-    st.divider()
-    st.subheader("פרטי הרשומה לשמירה במאגר (22 עמודות)")
-    draft = st.session_state.get("draft_record", {})
-
-    with st.form("save_record_form"):
-        f1, f2, f3 = st.columns([3, 1, 1])
-        with f1:
-            f_title = st.text_input("כותרת:", value=draft.get("כותרת", ""))
-        with f2:
-            c_idx = COUNTRIES.index(draft["מדינה"]) if draft.get("מדינה") in COUNTRIES else 0
-            f_country = st.selectbox("מדינה:", options=COUNTRIES, index=c_idx)
-        with f3:
-            f_year = st.text_input("שנה:", value=str(draft.get("שנה", "")))
-
-        f4, f5, f6 = st.columns([2, 2, 1])
-        with f4:
-            st_idx = SOURCE_TYPES.index(draft["סוג_מקור"]) if draft.get("סוג_מקור") in SOURCE_TYPES else 0
-            f_source_type = st.selectbox("סוג מקור:", options=SOURCE_TYPES, index=st_idx)
-        with f5:
-            f_publisher = st.text_input("גוף מפרסם:", value=draft.get("גוף_מפרסם", ""))
-        with f6:
-            f_doi = st.text_input("DOI:", value=draft.get("DOI", ""))
-
-        f7, f8, f9 = st.columns([2, 1, 1])
-        with f7:
-            f_domain = st.text_input("תחום מקצועי:", value=draft.get("תחום_מקצועי", ""))
-        with f8:
-            cs_idx = CAUSAL_STATUSES.index(draft["סטטוס_סיבתי"]) if draft.get("סטטוס_סיבתי") in CAUSAL_STATUSES else 0
-            f_causal = st.selectbox("סטטוס ביסוס:", options=CAUSAL_STATUSES, index=cs_idx)
-        with f9:
-            f_lang = st.text_input("שפת מקור:", value=draft.get("שפת_מקור", ""))
-
-        default_links = [
-            lnk for lnk in CHAIN_LINKS if lnk in str(draft.get("חוליות_בשרשרת", ""))
-        ]
-        f_links = st.multiselect("חוליות בשרשרת (0 עד 6):", options=CHAIN_LINKS, default=default_links)
-
-        f_summary = st.text_area("תמצית וממצאים:", value=draft.get("תמצית_וממצאים", ""), height=110)
-        f_rel_il = st.text_area("רלוונטיות לישראל:", value=draft.get("רלוונטיות_לישראל", ""), height=80)
-
-        c_task1, c_task2 = st.columns(2)
-        with c_task1:
-            f_ai_human = st.text_area("משימת לומד: AI מול אדם:", value=draft.get("משימת_לומד_AI_מול_אדם", ""), height=90)
-        with c_task2:
-            f_13_14 = st.text_area("השלכות לי״ג–י״ד (מה״ט):", value=draft.get("השלכות_ליג_יד", ""), height=90)
-
-        f_apa = st.text_input("ציטוט APA 7:", value=draft.get("ציטוט_APA7", ""))
-        f_quote = st.text_input("ציטוט מקורי קצר + עמוד:", value=draft.get("ציטוט_מקורי_ועמוד", ""))
-
-        c_meta1, c_meta2, c_meta3 = st.columns([2, 2, 1])
-        with c_meta1:
-            f_orig_url = st.text_input("קישור מקור מקורי (URL):", value=draft.get("קישור_מקור_מקורי", ""))
-        with c_meta2:
-            f_notes = st.text_input("הערות חוקר:", value=draft.get("הערות_חוקר", ""))
-        with c_meta3:
-            f_verified = st.selectbox("אומת ידנית?", options=["לא", "כן"], index=0)
-
-        submitted = st.form_submit_button("💾 שמור רשומה למאגר (Google Sheets & Drive)", type="primary")
-        if submitted:
-            if not f_title.strip():
-                st.error("חובה להזין כותרת לפני השמירה.")
-            elif not gc:
-                st.error("חיבור Google Sheets אינו זמין. בדוק את GCP_SERVICE_ACCOUNT ב-Secrets.")
-            else:
-                with st.spinner("מעלה קובץ (אם צורף) ושומר רשומה בגיליון..."):
-                    drive_link = draft.get("קישור_Drive", "")
-                    pending_pdf = st.session_state.get("pending_pdf")
-                    if pending_pdf is not None and drive_service:
-                        try:
-                            drive_link = upload_pdf_to_drive(drive_service, pending_pdf)
-                        except Exception as e:
-                            st.warning(f"הרשומה תישמר, אך העלאת ה-PDF ל-Drive נכשלה: {e}")
-
-                    record_to_save = {
-                        "כותרת": f_title.strip(),
-                        "מדינה": f_country,
-                        "סוג_מקור": f_source_type,
-                        "שנה": f_year.strip(),
-                        "גוף_מפרסם": f_publisher.strip(),
-                        "DOI": f_doi.strip(),
-                        "תחום_מקצועי": f_domain.strip(),
-                        "חוליות_בשרשרת": ", ".join(f_links),
-                        "סטטוס_סיבתי": f_causal,
-                        "רלוונטיות_לישראל": f_rel_il.strip(),
-                        "תמצית_וממצאים": f_summary.strip(),
-                        "משימת_לומד_AI_מול_אדם": f_ai_human.strip(),
-                        "השלכות_ליג_יד": f_13_14.strip(),
-                        "ציטוט_APA7": f_apa.strip(),
-                        "קישור_Drive": drive_link,
-                        "שפת_מקור": f_lang.strip(),
-                        "ציטוט_מקורי_ועמוד": f_quote.strip(),
-                        "אומת_ידנית": f_verified,
-                        "הערות_חוקר": f_notes.strip(),
-                        "קישור_מקור_מקורי": f_orig_url.strip(),
-                    }
-                    new_id = append_to_master(gc, record_to_save)
-                    st.session_state["draft_record"] = {}
-                    st.session_state["pending_pdf"] = None
-                    st.success(f"הרשומה נשמרה בהצלחה במאגר תחת ID #{new_id}!")
-                    st.rerun()
-
-# ------------------------------------------
-# לשונית 2: מאגר נתונים וייצוא Word
-# ------------------------------------------
-with tab_db:
-    st.subheader("מאגר הספרות והמדיניות (vet-AI-master)")
-    st.dataframe(filtered_df, use_container_width=True, hide_index=True)
-
-    st.divider()
-    st.subheader("ייצוא דוח מחקר מעוצב ל-Word (.docx)")
-    include_ai = st.checkbox(
-        "כלול בדוח את הניתוח האחרון של סוכן התחקירן המומחה",
-        value=bool(st.session_state.get("last_ai_analysis")),
-    )
-    ai_text_for_doc = st.session_state.get("last_ai_analysis", "") if include_ai else ""
-    word_bytes = build_word_report(filtered_df, ai_synthesis=ai_text_for_doc)
-    st.download_button(
-        label="📄 הורד קובץ Word מותאם לעברית (RTL)",
-        data=word_bytes,
-        file_name=f"VET_AI_Report_{datetime.now().strftime('%Y%m%d')}.docx",
-        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        type="primary",
-    )
-
-# ------------------------------------------
-# לשונית 3: סוכן תחקירן ומומחה דוקטורט
-# ------------------------------------------
-with tab_ai:
-    st.subheader("🤖 סוכן תחקירן ומומחה דוקטורט (VET-AI Research Analyst)")
-    st.caption(
-        "פועל לפי הנחיות המומחה ב-expert_persona.md, קורא בזמן אמת את הרשומות המסוננות במאגר ואת גיליון תור_מקורות."
-    )
-
-    staging_df = load_staging_queue(gc)
-
-    c_stat1, c_stat2, c_stat3 = st.columns([2, 2, 1])
-    with c_stat1:
-        st.info(f"📚 הקשר מאגר פעיל: **{len(filtered_df)} רשומות**")
-    with c_stat2:
-        st.info(f"📥 תור קריאה פעיל: **{len(staging_df)} מקורות**")
-    with c_stat3:
-        if st.button("🗑️ נקה שיחה", use_container_width=True):
-            st.session_state["analyst_chat"] = []
-            st.rerun()
-
-    use_web = st.toggle("🌐 אפשר השלמת מידע ואיתור מקורות ברשת (Google Search Grounding)", value=False)
-
-    if "analyst_chat" not in st.session_state:
-        st.session_state["analyst_chat"] = []
-
-    preset_queries = {
-        "בחר תבנית התייעצות מהירה (או הקלד שאלה חופשית למטה)...": "",
-        "השוואה בין מדינות (איך / איפה / נושאים / קשיים)": "השווה בטבלה בין כל המדינות המופיעות בחתך לפי: איך, איפה, נושאים, קשיים וסטטוס ביסוס (מבוסס מזהי [ID]), והוסף פסקת סינתזה ופערים.",
-        "מיפוי פערי מדיניות-פרקטיקה (חוליות 0 עד 6)": "מפה עבור כל מדינה וחוליה (0 עד 6) מה מתועד במאגר ומה חסר, אילו מקורות מתוך תור_מקורות יכולים לסגור את הפער, והצע שאילתות איתור בשפת המקור.",
-        "ניתוח מנגנוני הערכה ומשימת לומד (AI מול אדם)": "השווה בין מנגנוני ההערכה והבחינות (חוליה 5) בכל המדינות בחתך. כיצד מפרידים בין תוצר AI למיומנות הנדסית עצמאית של הלומד?",
-        "טיוטת סקירת ספרות אקדמית (APA 7)": "כתוב טיוטת סקירת ספרות אקדמית רציפה בעברית תקנית עם הפניות APA 7 ומזהי [ID], המבוססת אך ורק על הרשומות המסוננות שבמאגר.",
-        "השלכות יישומיות למכללות י״ג–י״ד ומשרד החינוך בישראל": "גזור המלצות יישומיות למכללות י״ג–י״ד (מה״ט) ולמגמות הטכנולוגיות במשרד החינוך בישראל, תוך הפרדה חדה בין הצהרת מדיניות לעדות אמפירית.",
-    }
-
-    col_p1, col_p2 = st.columns([4, 1])
-    with col_p1:
-        chosen_preset = st.selectbox("תבניות מחקר:", list(preset_queries.keys()), label_visibility="collapsed")
-    with col_p2:
-        run_preset = st.button("הפעל תבנית", use_container_width=True)
-
-    for message in st.session_state["analyst_chat"]:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
-
-    chat_prompt = st.chat_input("שאל את התחקירן המומחה על המאגר, השוואות בינלאומיות, ביקורת מתודולוגית או פערים...")
-    active_query = preset_queries[chosen_preset] if (run_preset and preset_queries[chosen_preset]) else chat_prompt
-
-    if active_query:
-        if not gemini_client:
-            st.error("חסר מפתח GOOGLE_API_KEY בהגדרות Secrets.")
-        else:
-            st.session_state["analyst_chat"].append({"role": "user", "content": active_query})
-            with st.chat_message("user"):
-                st.markdown(active_query)
-
-            with st.chat_message("assistant"):
-                with st.spinner("התחקירן המומחה מצליב נתונים מהמאגר ומתור הקריאה..."):
-                    try:
-                        reply = consult_research_analyst(
-                            gemini_client,
-                            filtered_df,
-                            staging_df,
-                            st.session_state["analyst_chat"][:-1],
-                            active_query,
-                            use_web_search=use_web,
-                        )
-                        st.markdown(reply)
-                        st.session_state["analyst_chat"].append({"role": "assistant", "content": reply})
-                        st.session_state["last_ai_analysis"] = reply
-                    except Exception as e:
-                        st.error(f"שגיאה בהפעלת הסוכן: {e}")
-
-# ------------------------------------------
-# לשונית 4: גילוי מקורות ותור קריאה (Staging)
-# ------------------------------------------
-with tab_discover:
-    st.subheader("🔎 איתור מקורות מחקר (OpenAlex & Crossref) וניהול תור קריאה")
-    c_q1, c_q2, c_q3 = st.columns([3, 1, 1])
-    with c_q1:
-        acad_query = st.text_input(
-            "שאילתת חיפוש אקדמית (מומלץ באנגלית, גרמנית או הולנדית):",
-            placeholder='למשל: "artificial intelligence" "vocational education" OR "Berufsbildung"',
-        )
-    with c_q2:
-        est_country = st.selectbox("שיוך מדינה לתור:", options=COUNTRIES, index=4)
-    with c_q3:
-        st.write("")
-        st.write("")
-        do_search = st.button("חפש במאגרים", type="primary", use_container_width=True)
-
-    if do_search and acad_query.strip():
-        with st.spinner("שולף תוצאות מ-OpenAlex ומ-Crossref..."):
-            found = []
-            try:
-                found.extend(search_openalex(acad_query.strip(), limit=6))
-            except Exception as e:
-                st.warning(f"שגיאה בשליפה מ-OpenAlex: {e}")
-            try:
-                found.extend(search_crossref(acad_query.strip(), limit=6))
-            except Exception as e:
-                st.warning(f"שגיאה בשליפה מ-Crossref: {e}")
-            st.session_state["discovered_items"] = found
-
-    discovered = st.session_state.get("discovered_items", [])
-    if discovered:
-        st.markdown(f"**נמצאו {len(discovered)} מועמדים לקריאה:**")
-        for idx, item in enumerate(discovered):
-            with st.container(border=True):
-                col_item1, col_item2 = st.columns([4, 1])
-                with col_item1:
-                    st.markdown(f"**{item['כותרת']}** ({item['שנה']})")
-                    st.caption(f"מחברים: {item['מחברים_או_גוף']} | DOI: {item['DOI'] or 'ללא'} | מקור: {item['מקור_איתור']}")
-                    if item["קישור"]:
-                        st.markdown(f"[קישור למקור]({item['קישור']})")
-                with col_item2:
-                    if st.button("➕ הוסף לתור קריאה", key=f"stage_{idx}", use_container_width=True):
-                        if gc:
-                            item_to_stage = dict(item)
-                            item_to_stage["מדינה_משוערת"] = est_country
-                            append_to_staging(gc, item_to_stage)
-                            st.success("נוסף לגיליון תור_מקורות!")
-                        else:
-                            st.error("חיבור Google Sheets אינו זמין.")
-
-    st.divider()
-    st.subheader("📥 גיליון תור_מקורות (ממתינים לקריאה וניתוח)")
-    st.dataframe(load_staging_queue(gc), use_container_width=True, hide_index=True)
-
-# ------------------------------------------
-# לשונית 5: מפת פערים מחקריים (7 חוליות)
-# ------------------------------------------
-with tab_gaps:
-    st.subheader("📊 מטריצת כיסוי ופערים: מדינה × 7 חוליות שרשרת המדיניות–פרקטיקה")
-    if df_db.empty:
-        st.info("המאגר ריק כרגע. הזן רשומות בלשונית הראשונה כדי לראות את מפת הפערים.")
-    else:
-        matrix_rows = []
-        for country in COUNTRIES:
-            sub = df_db[df_db["מדינה"] == country]
-            row_counts = {"מדינה": country, "סה״כ מקורות": len(sub)}
-            for link in CHAIN_LINKS:
-                cnt = sub["חוליות_בשרשרת"].astype(str).str.contains(re.escape(link), na=False).sum()
-                row_counts[link] = int(cnt)
-            matrix_rows.append(row_counts)
-
-        df_matrix = pd.DataFrame(matrix_rows)
-        st.dataframe(df_matrix, use_container_width=True, hide_index=True)
-        st.caption("תאים עם ערך 0 מצביעים על חוליות בשרשרת שטרם תועדו במאגר עבור אותה מדינה (Research Gaps).")
+            placeholder="למשל: חוזר
