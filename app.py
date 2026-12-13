@@ -438,16 +438,32 @@ def analyze_document_with_gemini(
 - "שפת_מקור": השפה שבה נכתב המקור (עברית / אנגלית / גרמנית / הולנדית)
 - "ציטוט_מקורי_ועמוד": ציטוט מפתח קצר בשפת המקור + מספר עמוד (רק אם מופיע במפורש בטקסט, אחרת "לא צוין במקור")
 - "הערות_חוקר": הערות מתודולוגיות ראשוניות (קשיים שזוהו לפי הטקסונומיה ופערים לבדיקה)
-
 טקסט המסמך לניתוח:
+
 {text_content[:char_limit]}
 """
+    schema_fields = {
+        k: types.Schema(type=types.Type.STRING)
+        for k in [
+            "כותרת", "מדינה", "סוג_מקור", "שנה", "גוף_מפרסם", "DOI",
+            "תחום_מקצועי", "חוליות_בשרשרת", "סטטוס_סיבתי", "רלוונטיות_לישראל",
+            "תמצית_וממצאים", "משימת_לומד_AI_מול_אדם", "השלכות_ליג_יד",
+            "ציטוט_APA7", "שפת_מקור", "ציטוט_מקורי_ועמוד", "הערות_חוקר",
+        ]
+    }
+    response_schema = types.Schema(
+        type=types.Type.OBJECT,
+        properties=schema_fields,
+        required=list(schema_fields.keys()),
+    )
+
     raw_text = generate_with_fallback(
         client,
         prompt,
         config=types.GenerateContentConfig(
             system_instruction=persona,
             response_mime_type="application/json",
+            response_schema=response_schema,
             temperature=0.1,
         ),
     )
@@ -455,7 +471,7 @@ def analyze_document_with_gemini(
     start_idx = cleaned_json.find("{")
     if start_idx == -1:
         raise ValueError("המודל לא החזיר אובייקט JSON תקין.")
-    parsed_obj, _ = json.JSONDecoder().raw_decode(cleaned_json[start_idx:])
+    parsed_obj, _ = json.JSONDecoder(strict=False).raw_decode(cleaned_json[start_idx:])
     return parsed_obj
 
 
