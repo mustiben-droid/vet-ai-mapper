@@ -829,8 +829,102 @@ with tab_db:
 with tab_ai:
     st.subheader("🤖 סוכן תחקירן ומומחה דוקטורט (VET-AI Research Analyst)")
     st.caption(
-        "פועל לפי הנחיות המומחה ב-expert_persona.md, קורא בזמן אמת את הרשומות המסוננות במאגר ואת גיליון תור_מקורות."
+        "פועל לפי הנחיות המומחה ב-expert_persona.md. ניתן לטעון מאמר ספציפי מ-Zotero לשיחת עומק לפני הזנה לאקסל, או לחקור את המאגר הקיים."
     )
+
+    # --- בלוק טעינת מאמר ממוקד מ-Zotero לפני הכנסה לאקסל ---
+    with st.expander("📖 התייעצות על מאמר ספציפי מ-Zotero (לפני הכנסה לאקסל)", expanded=True):
+        if not zot_client:
+            st.info("כדי לטעון מאמרים מ-Zotero, ודא ש-ZOTERO_USER_ID ו-ZOTERO_API_KEY מוגדרים ב-Secrets.")
+        else:
+            zot_items_cache = st.session_state.get("zotero_items", [])
+            if not zot_items_cache:
+                if st.button("🔄 טען את רשימת המאמרים מאוסף Zotero", key="ai_load_zot_list"):
+                    with st.spinner("שולף את רשימת הפריטים מ-Zotero..."):
+                        st.session_state["zotero_items"] = fetch_zotero_items(
+                            zot_client, DEFAULT_ZOTERO_COLLECTION, include_subcollections=True
+                        )
+                        st.rerun()
+            else:
+                zot_map = {
+                    f"{'📎' if it.get('attachment_key') else '📝'} {it['כותרת']} ({it['שנה']})": it
+                    for it in zot_items_cache
+                }
+                c_zf1, c_zf2 = st.columns([3.5, 1.5])
+                with c_zf1:
+                    chosen_zot_label = st.selectbox(
+                        "בחר מאמר מ-Zotero לדיון מעמיק:",
+                        options=list(zot_map.keys()),
+                        key="ai_zot_paper_picker",
+                    )
+                with c_zf2:
+                    st.write("")
+                    st.write("")
+                    if st.button("📥 טען מאמר לשיחה", type="primary", use_container_width=True, key="ai_focus_zot_btn"):
+                        selected_it = zot_map[chosen_zot_label]
+                        with st.spinner("שולף את מלוא תוכן המאמר מ-Zotero..."):
+                            try:
+                                if selected_it.get("attachment_key"):
+                                    pdf_stream = fetch_zotero_pdf_stream(
+                                        zot_client,
+                                        selected_it["attachment_key"],
+                                        selected_it["pdf_filename"],
+                                    )
+                                    extracted = extract_text_from_pdf(pdf_stream)
+                                    if extracted.strip():
+                                        paper_text = extracted
+                                        mode_desc = f"PDF מלא ({selected_it['pdf_filename']})"
+                                    else:
+                                        paper_text = selected_it.get("תקציר") or "PDF סרוק ללא שכבת טקסט."
+                                        mode_desc = "תקציר בלבד (PDF סרוק)"
+                                else:
+                                    paper_text = selected_it.get("תקציר") or "אין תקציר זמין בזוטרו."
+                                    mode_desc = "תקציר ומטא-נתונים מ-Zotero (ללא PDF מצורף)"
+
+                                st.session_state["focused_zotero_paper"] = {
+                                    "raw_item": selected_it,
+                                    "title": selected_it["כותרת"],
+                                    "authors": selected_it["מחברים_או_גוף"],
+                                    "date": selected_it["שנה"],
+                                    "doi": selected_it["DOI"],
+                                    "source_mode": mode_desc,
+                                    "full_text": paper_text,
+                                }
+                                st.session_state["analyst_chat"] = []
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"שגיאה בטעינת המאמר מ-Zotero: {e}")
+
+        focused_paper = st.session_state.get("focused_zotero_paper")
+        if focused_paper:
+            st.success(
+                f"🎯 **מאמר פעיל בשיחה:** {focused_paper['title']} ({focused_paper['date']}) | "
+                f"מקור: {focused_paper['source_mode']}"
+            )
+            c_act1, c_act2 = st.columns([2, 1])
+            with c_act1:
+                if st.button("✨ החלטתי להכניס לאקסל — נתח ל-22 עמודות והעבר לטופס", key="promote_focused_to_ingest", use_container_width=True):
+                    if not gemini_client:
+                        st.error("חסר מפתח GOOGLE_API_KEY.")
+                    else:
+                        with st.spinner("מנתח את המאמר ל-22 עמודות..."):
+                            raw_it = focused_paper["raw_item"]
+                            parsed_data = analyze_document_with_gemini(
+                                gemini_client,
+                                focused_paper["full_text"],
+                                hint=f"מחברים בזוטרו: {focused_paper['authors']}",
+                                source_url=raw_it.get("קישור", ""),
+                            )
+                            if focused_paper["doi"]:
+                                parsed_data["DOI"] = focused_paper["doi"]
+                            parsed_data["קישור_מקור_מקורי"] = raw_it.get("קישור", "")
+                            parsed_data["אומת_ידנית"] = "כן" if "PDF מלא" in focused_paper["source_mode"] else "לא"
+                            st.session_state["draft_record"] = parsed_data
+                            st.success("המאמר נותח! עבור ללשונית 1 ('קליטה וניתוח מקור') לשמירה סופית באקסל.")
+            with c_act2:
+                if st.button("❌ הסר מאמר ממוקד מהשיחה", key="clear_focused_paper", use_container_width=True):
+                    st.session_state["focused_zotero_paper"] = None
+                    st.rerun()
 
     staging_df = load_staging_queue(gc)
 
@@ -851,11 +945,11 @@ with tab_ai:
 
     preset_queries = {
         "בחר תבנית התייעצות מהירה (או הקלד שאלה חופשית למטה)...": "",
+        "סכם ובקר את המאמר הטעון מ-Zotero (האם כדאי להכניס לאקסל?)": "סכם את המאמר הטעון כעת מ-Zotero: מה שאלת המחקר, המתודולוגיה, הממצאים המרכזיים (עם מספרי עמודים), אילו חוליות בשרשרת (0–6) הוא מכסה, ומה התרומה שלו להצעת הדוקטורט ולהקשר של י״ג–י״ד בישראל.",
         "השוואה בין מדינות (איך / איפה / נושאים / קשיים)": "השווה בטבלה בין כל המדינות המופיעות בחתך לפי: איך, איפה, נושאים, קשיים וסטטוס ביסוס (מבוסס מזהי [ID]), והוסף פסקת סינתזה ופערים.",
         "מיפוי פערי מדיניות-פרקטיקה (חוליות 0 עד 6)": "מפה עבור כל מדינה וחוליה (0 עד 6) מה מתועד במאגר ומה חסר, אילו מקורות מתוך תור_מקורות יכולים לסגור את הפער, והצע שאילתות איתור בשפת המקור.",
         "ניתוח מנגנוני הערכה ומשימת לומד (AI מול אדם)": "השווה בין מנגנוני ההערכה והבחינות (חוליה 5) בכל המדינות בחתך. כיצד מפרידים בין תוצר AI למיומנות הנדסית עצמאית של הלומד?",
         "טיוטת סקירת ספרות אקדמית (APA 7)": "כתוב טיוטת סקירת ספרות אקדמית רציפה בעברית תקנית עם הפניות APA 7 ומזהי [ID], המבוססת אך ורק על הרשומות המסוננות שבמאגר.",
-        "השלכות יישומיות למכללות י״ג–י״ד ומשרד החינוך בישראל": "גזור המלצות יישומיות למכללות י״ג–י״ד (מה״ט) ולמגמות הטכנולוגיות במשרד החינוך בישראל, תוך הפרדה חדה בין הצהרת מדיניות לעדות אמפירית.",
     }
 
     col_p1, col_p2 = st.columns([4, 1])
@@ -868,7 +962,7 @@ with tab_ai:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
-    chat_prompt = st.chat_input("שאל את התחקירן המומחה על המאגר, השוואות בינלאומיות, ביקורת מתודולוגית או פערים...")
+    chat_prompt = st.chat_input("שאל את התחקירן המומחה על המאמר הטעון מ-Zotero או על המאגר...")
     active_query = preset_queries[chosen_preset] if (run_preset and preset_queries[chosen_preset]) else chat_prompt
 
     if active_query:
@@ -880,7 +974,7 @@ with tab_ai:
                 st.markdown(active_query)
 
             with st.chat_message("assistant"):
-                with st.spinner("התחקירן המומחה מצליב נתונים מהמאגר ומתור הקריאה..."):
+                with st.spinner("התחקירן המומחה קורא ומנתח את הנתונים..."):
                     try:
                         reply = consult_research_analyst(
                             gemini_client,
@@ -889,13 +983,13 @@ with tab_ai:
                             st.session_state["analyst_chat"][:-1],
                             active_query,
                             use_web_search=use_web,
+                            focused_paper=st.session_state.get("focused_zotero_paper"),
                         )
                         st.markdown(reply)
                         st.session_state["analyst_chat"].append({"role": "assistant", "content": reply})
                         st.session_state["last_ai_analysis"] = reply
                     except Exception as e:
                         st.error(f"שגיאה בהפעלת הסוכן: {e}")
-
 # ------------------------------------------
 # לשונית 4: גילוי מקורות, Zotero ותור קריאה
 # ------------------------------------------
