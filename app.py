@@ -19,12 +19,16 @@ from google import genai
 from google.genai import types
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload
 from pypdf import PdfReader
-from pyzotero import zotero
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload
+
+from zotero_sync import (
+    DEFAULT_ZOTERO_COLLECTION,
+    fetch_zotero_items,
+    fetch_zotero_pdf_stream,
+    init_zotero_client,
+    load_zotero_collections,
+    upload_pdf_to_drive,
+)
 
 # ==========================================
 # 1. הגדרות עמוד וסגנון RTL
@@ -94,10 +98,9 @@ CAUSAL_STATUSES = ["מתועד", "משוער", "טרם אותר"]
 
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
-DEFAULT_ZOTERO_COLLECTION = "HACT5MW3"
 
 # ==========================================
-# 3. חיבורים ל-Secrets, Google APIs, Gemini ו-Zotero
+# 3. חיבורים ל-Secrets, Google APIs ו-Gemini
 # ==========================================
 def get_secret(*keys, default=""):
     for k in keys:
@@ -145,21 +148,13 @@ def init_google_clients():
         st.error(f"שגיאה באימות מול Google Cloud: {e}")
         return None, None
 
+
 @st.cache_resource
 def init_gemini_client():
     api_key = get_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")
     if not api_key:
         return None
     return genai.Client(api_key=api_key)
-
-
-@st.cache_resource
-def init_zotero_client():
-    uid = get_secret("ZOTERO_USER_ID")
-    api_key = get_secret("ZOTERO_API_KEY")
-    if not (uid and api_key):
-        return None
-    return zotero.Zotero(str(uid).strip(), "user", str(api_key).strip())
 
 
 def generate_with_fallback(client, contents, config=None) -> str:
@@ -180,7 +175,7 @@ def generate_with_fallback(client, contents, config=None) -> str:
 
 
 # ==========================================
-# 4. פונקציות גיליונות, Drive, Zotero וחילוץ טקסט
+# 4. פונקציות גיליונות וחילוץ טקסט
 # ==========================================
 @st.cache_data(ttl=60)
 def load_master_data(_gc) -> pd.DataFrame:
@@ -251,82 +246,6 @@ def append_to_staging(_gc, item_dict: dict):
     load_staging_queue.clear()
 
 
-@st.cache_data(ttl=120)
-def load_zotero_collections(_zot) -> dict:
-    if not _zot:
-        return {}
-    try:
-        cols = _zot.collections()
-        return {c["data"]["name"]: c["key"] for c in cols}
-    except Exception as e:
-        st.error(
-            f"שגיאה בחיבור ל-Zotero (בדוק ש-ZOTERO_USER_ID הוא המספר ולא שם המשתמש, ושלמפתח יש הרשאת קריאה): {e}"
-        )
-        return {}
-
-
-def fetch_zotero_items(_zot, collection_key: str = DEFAULT_ZOTERO_COLLECTION, limit: int = 50) -> list[dict]:
-    if not _zot:
-        return []
-    try:
-        raw_items = (
-            _zot.collection_items(collection_key, limit=limit)
-            if collection_key
-            else _zot.items(limit=limit)
-        )
-    except Exception as e:
-        st.error(f"שגיאה בשליפת פריטים מ-Zotero: {e}")
-        return []
-
-    parsed = []
-    for it in raw_items:
-        data = it.get("data", {})
-        if data.get("itemType") in ("attachment", "note"):
-            continue
-        creators = data.get("creators", [])
-        authors = [
-            f"{c.get('firstName', '')} {c.get('lastName', '')}".strip() or c.get("name", "")
-            for c in creators[:4]
-        ]
-        year_match = re.search(r"\d{4}", str(data.get("date", "")))
-        parsed.append(
-            {
-                "zotero_key": data.get("key", ""),
-                "כותרת": data.get("title", "ללא כותרת"),
-                "מחברים_או_גוף": ", ".join([a for a in authors if a]) or "לא צוין",
-                "שנה": year_match.group(0) if year_match else "",
-                "DOI": data.get("DOI", ""),
-                "קישור": data.get("url", ""),
-                "תקציר": data.get("abstractNote", ""),
-                "מקור_איתור": "Zotero",
-            }
-        )
-    return parsed
-
-
-def upload_pdf_to_drive(drive_service, uploaded_file) -> str:
-    folder_id = get_secret("DRIVE_FOLDER_ID", "FOLDER_ID")
-    if not (drive_service and folder_id and uploaded_file):
-        return ""
-    file_metadata = {
-        "name": uploaded_file.name,
-        "parents": [folder_id],
-    }
-    uploaded_file.seek(0)
-    media = MediaIoBaseUpload(uploaded_file, mimetype="application/pdf", resumable=True)
-    created = (
-        drive_service.files()
-        .create(
-            body=file_metadata,
-            media_body=media,
-            fields="id, webViewLink",
-            supportsAllDrives=True,
-        )
-        .execute()
-    )
-    return created.get("webViewLink", "")
-
-
 def extract_text_from_pdf(uploaded_file) -> str:
     uploaded_file.seek(0)
     reader = PdfReader(uploaded_file)
@@ -335,6 +254,7 @@ def extract_text_from_pdf(uploaded_file) -> str:
         txt = page.extract_text() or ""
         if txt.strip():
             pages_text.append(f"[עמוד {idx + 1}]\n{txt}")
+    uploaded_file.seek(0)
     return "\n\n".join(pages_text)
 
 
@@ -401,17 +321,17 @@ def analyze_document_with_gemini(
 ) -> dict:
     persona = load_expert_persona()
     syllabus_instructions = ""
-    char_limit = 28000
+    char_limit = 60000
 
     if "סריקת סילבוס" in analysis_mode:
         char_limit = 100000
         syllabus_instructions = """
 מצב עבודה פעיל: סריקת סילבוס / תכנית לימודים (גרמניה, הולנד, סינגפור או ישראל).
 1. חובה להתחיל את השדה "משימת_לומד_AI_מול_אדם" באחת מארבע תגיות הסיווג הבאות:
-   - [A1] AI כתוכן לימוד (Teaching about AI – מודול על למידת מכונה, ראייה ממוחשבת או ניתוח נתונים).
-   - [A2] AI ככלי הוראה/למידה (Teaching with AI – הלומד או המורה משתמשים בכלי AI במשימה הנדסית).
-   - [A3] AI כסוגיית הערכה ויושרה (Assessment & Integrity – כללי שימוש מותר/אסור בבחינות ופרויקטים).
-   - [A4] מונח סמוך בלבד ללא אזכור AI מפורש (כגון Industrie 4.0, Digitalisierung, Datenanalyse, Assistenzsysteme, Predictive Maintenance).
+  - [A1] AI כתוכן לימוד (Teaching about AI – מודול על למידת מכונה, ראייה ממוחשבת או ניתוח נתונים).
+  - [A2] AI ככלי הוראה/למידה (Teaching with AI – הלומד או המורה משתמשים בכלי AI במשימה הנדסית).
+  - [A3] AI כסוגיית הערכה ויושרה (Assessment & Integrity – כללי שימוש מותר/אסור בבחינות ופרויקטים).
+  - [A4] מונח סמוך בלבד ללא אזכור AI מפורש (כגון Industrie 4.0, Digitalisierung, Datenanalyse, Assistenzsysteme, Predictive Maintenance).
 2. בשדה "הערות_חוקר" ציין במפורש: שכבת המסמך (ארצי / אזורי / מוסדי / מסגרת כשירויות), מידת המחייבות (תקנה מחייבת / המלצה מנחה), והגבלת שנה אם המסמך פורסם לפני 2022.
 3. בשדה "ציטוט_מקורי_ועמוד" הבא ציטוט מילולי מדויק בשפת המקור הכולל את תגית העמוד ([עמוד X]) או סעיף/Lernfeld. אם לא מופיע אזכור AI בטקסט, כתוב במפורש "לא נמצא אזכור AI מפורש במסמך" ואל תסיק על הפרקטיקה בכיתה.
 """
@@ -645,6 +565,7 @@ gc, drive_service = init_google_clients()
 gemini_client = init_gemini_client()
 zot_client = init_zotero_client()
 df_db = load_master_data(gc)
+drive_folder_id = get_secret("DRIVE_FOLDER_ID", "FOLDER_ID")
 
 with st.sidebar:
     st.title("🎓 VET-AI Mapper")
@@ -754,11 +675,14 @@ with tab_ingest:
                         st.success("הניתוח הושלם! בדוק את הפרטים בטופס למטה ולחץ שמור.")
                     except Exception as e:
                         st.error(f"שגיאה בניתוח המסמך: {e}")
-                        
+
     st.divider()
-    
+
     st.subheader("פרטי הרשומה לשמירה במאגר (22 עמודות)")
     draft = st.session_state.get("draft_record", {})
+
+    if draft.get("קישור_Drive"):
+        st.info(f"📎 קובץ ה-PDF המלא כבר מגובה ב-Drive: [פתח קובץ ב-Drive]({draft['קישור_Drive']})")
 
     with st.form("save_record_form"):
         f1, f2, f3 = st.columns([3, 1, 1])
@@ -809,7 +733,8 @@ with tab_ingest:
         with c_meta1:
             f_orig_url = st.text_input("קישור מקור מקורי (URL):", value=draft.get("קישור_מקור_מקורי", ""))
         with c_meta2:
-            f_verified = st.selectbox("אומת ידנית?", options=["לא", "כן"], index=0)
+            v_idx = 1 if draft.get("אומת_ידנית") == "כן" else 0
+            f_verified = st.selectbox("אומת ידנית?", options=["לא", "כן"], index=v_idx)
 
         f_notes = st.text_area(
             "הערות חוקר:",
@@ -828,9 +753,9 @@ with tab_ingest:
                 with st.spinner("מעלה קובץ (אם צורף) ושומר רשומה בגיליון..."):
                     drive_link = draft.get("קישור_Drive", "")
                     pending_pdf = st.session_state.get("pending_pdf")
-                    if pending_pdf is not None and drive_service:
+                    if pending_pdf is not None and drive_service and not drive_link:
                         try:
-                            drive_link = upload_pdf_to_drive(drive_service, pending_pdf)
+                            drive_link = upload_pdf_to_drive(drive_service, pending_pdf, drive_folder_id)
                         except Exception as e:
                             st.warning(f"הרשומה תישמר, אך העלאת ה-PDF ל-Drive נכשלה: {e}")
 
@@ -962,7 +887,7 @@ with tab_ai:
 # לשונית 4: גילוי מקורות, Zotero ותור קריאה
 # ------------------------------------------
 with tab_discover:
-    st.subheader("📚 ייבוא ישיר מספריית Zotero האישית")
+    st.subheader("📚 ייבוא וניתוח PDF מלא ישירות מספריית Zotero")
     if not zot_client:
         st.info("כדי להפעיל ייבוא ישיר מ-Zotero, הוסף ZOTERO_USER_ID (מספרי) ו-ZOTERO_API_KEY בהגדרות Secrets.")
     else:
@@ -981,30 +906,68 @@ with tab_discover:
             load_zot_btn = st.button("שלוף פריטים מ-Zotero", type="primary", use_container_width=True)
 
         if load_zot_btn:
-            with st.spinner("שולף פריטים מאוסף Zotero..."):
+            with st.spinner("שולף פריטים וקובצי PDF מצורפים מאוסף Zotero..."):
                 items = fetch_zotero_items(zot_client, col_options[chosen_col_name], limit=50)
                 st.session_state["zotero_items"] = items
                 if not items:
                     st.warning("לא נמצאו פריטים באוסף שנבחר (אם החיבור הצליח, ודא שלמפתח ה-API יש הרשאת Allow library access).")
 
         for z_idx, z_item in enumerate(st.session_state.get("zotero_items", [])):
+            has_pdf = bool(z_item.get("attachment_key"))
+            badge = f"📎 **PDF מלא זמין** (`{z_item['pdf_filename']}`)" if has_pdf else "📝 תקציר בלבד (ללא PDF מצורף)"
+
             with st.container(border=True):
-                cz_a, cz_b = st.columns([4, 1])
+                cz_a, cz_b = st.columns([3.5, 1.5])
                 with cz_a:
                     st.markdown(f"**{z_item['כותרת']}** ({z_item['שנה']})")
-                    st.caption(f"מחברים: {z_item['מחברים_או_גוף']} | DOI: {z_item['DOI'] or 'ללא'}")
+                    st.caption(f"מחברים: {z_item['מחברים_או_גוף']} | DOI: {z_item['DOI'] or 'ללא'} | {badge}")
                 with cz_b:
-                    if st.button("➡️ העבר לטופס ניתוח", key=f"zot_send_{z_idx}", use_container_width=True):
-                        st.session_state["draft_record"] = {
-                            "כותרת": z_item["כותרת"],
-                            "שנה": z_item["שנה"],
-                            "גוף_מפרסם": z_item["מחברים_או_גוף"],
-                            "DOI": z_item["DOI"],
-                            "קישור_מקור_מקורי": z_item["קישור"],
-                            "תמצית_וממצאים": z_item["תקציר"],
-                            "אומת_ידנית": "לא",
-                        }
-                        st.success("הפרטים הועברו לטופס בלשונית 1 ('קליטה וניתוח מקור')!")
+                    if has_pdf:
+                        if st.button("🚀 נתח PDF מלא ושמור ב-Drive", key=f"zot_full_{z_idx}", type="primary", use_container_width=True):
+                            if not gemini_client:
+                                st.error("חסר מפתח GOOGLE_API_KEY בהגדרות Secrets.")
+                            else:
+                                with st.spinner(f"מוריד '{z_item['pdf_filename']}' מ-Zotero, שומר ב-Drive ומנתח את כל העמודים..."):
+                                    try:
+                                        pdf_stream = fetch_zotero_pdf_stream(
+                                            zot_client,
+                                            z_item["attachment_key"],
+                                            z_item["pdf_filename"],
+                                        )
+                                        drive_url = upload_pdf_to_drive(drive_service, pdf_stream, drive_folder_id) if drive_service else ""
+                                        full_text = extract_text_from_pdf(pdf_stream)
+
+                                        if not full_text.strip():
+                                            st.warning("קובץ ה-PDF סרוק כתמונה וללא שכבת טקסט לחילוץ.")
+                                        else:
+                                            parsed_data = analyze_document_with_gemini(
+                                                gemini_client,
+                                                full_text,
+                                                hint=f"מחברים בזוטרו: {z_item['מחברים_או_גוף']}",
+                                                source_url=z_item["קישור"],
+                                            )
+                                            if z_item["DOI"]:
+                                                parsed_data["DOI"] = z_item["DOI"]
+                                            parsed_data["קישור_Drive"] = drive_url
+                                            parsed_data["קישור_מקור_מקורי"] = z_item["קישור"]
+                                            parsed_data["אומת_ידנית"] = "כן"
+                                            st.session_state["draft_record"] = parsed_data
+                                            st.session_state["pending_pdf"] = None
+                                            st.success("ה-PDF המלא נותח וגובה ב-Drive! עבור ללשונית 1 ('קליטה וניתוח מקור') לאישור ושמירה.")
+                                    except Exception as e:
+                                        st.error(f"שגיאה בשליפה או בניתוח ה-PDF מזוטרו: {e}")
+                    else:
+                        if st.button("➡️ העבר תקציר לטופס ניתוח", key=f"zot_send_{z_idx}", use_container_width=True):
+                            st.session_state["draft_record"] = {
+                                "כותרת": z_item["כותרת"],
+                                "שנה": z_item["שנה"],
+                                "גוף_מפרסם": z_item["מחברים_או_גוף"],
+                                "DOI": z_item["DOI"],
+                                "קישור_מקור_מקורי": z_item["קישור"],
+                                "תמצית_וממצאים": z_item["תקציר"],
+                                "אומת_ידנית": "לא",
+                            }
+                            st.success("הפרטים הועברו לטופס בלשונית 1 ('קליטה וניתוח מקור')!")
 
     st.divider()
     st.subheader("🔎 איתור מקורות מחקר חדשים (OpenAlex & Crossref)")
