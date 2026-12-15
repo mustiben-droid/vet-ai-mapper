@@ -405,10 +405,22 @@ def consult_research_analyst(
     chat_history: list,
     user_question: str,
     use_web_search: bool = False,
+    focused_paper: dict | None = None,
 ) -> str:
     persona = load_expert_persona()
     db_context = filtered_df.to_csv(index=False) if not filtered_df.empty else "המאגר המסונן ריק."
     staging_context = staging_df.to_csv(index=False) if not staging_df.empty else "אין מקורות ממתינים בתור."
+
+    focused_block = ""
+    if focused_paper:
+        focused_block = (
+            f"### מאמר מ-Zotero הנמצא כעת במוקד הדיון (טרם הוזן לגיליון האקסל):\n"
+            f"- כותרת: {focused_paper.get('title', '')}\n"
+            f"- מחברים: {focused_paper.get('authors', '')}\n"
+            f"- שנה: {focused_paper.get('date', '')} | DOI: {focused_paper.get('doi', '')}\n"
+            f"- סוג תוכן זמין: {focused_paper.get('source_mode', '')}\n"
+            f"- טקסט המאמר המלא:\n{focused_paper.get('full_text', '')[:90000]}\n\n"
+        )
 
     history_block = ""
     for msg in chat_history[-6:]:
@@ -418,11 +430,12 @@ def consult_research_analyst(
     mode_note = (
         "מצב חיפוש ברשת: מופעל (Google Search Grounding זמין לאיתור ואימות מקורות)."
         if use_web_search
-        else "מצב חיפוש ברשת: כבוי — הסתמך אך ורק על רשומות המאגר ותור המקורות שלהלן."
+        else "מצב חיפוש ברשת: כבוי — הסתמך אך ורק על המאמר הממוקד מ-Zotero (אם טעון) ועל רשומות המאגר שלהלן."
     )
 
     prompt = (
         f"{mode_note}\n\n"
+        f"{focused_block}"
         f"### נתוני המאגר המרכזי vet-AI-master (רשומות מסוננות כרגע - {len(filtered_df)} פריטים):\n{db_context}\n\n"
         f"### מקורות בתור קריאה והמתנה (תור_מקורות - {len(staging_df)} פריטים):\n{staging_context}\n\n"
         f"### היסטוריית השיחה האחרונה:\n{history_block}"
