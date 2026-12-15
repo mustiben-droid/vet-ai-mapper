@@ -21,6 +21,7 @@ from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from pypdf import PdfReader
 
+from research_bridge import render_bridge
 from zotero_sync import (
     DEFAULT_ZOTERO_COLLECTION,
     fetch_zotero_items,
@@ -620,13 +621,14 @@ with st.sidebar:
         load_zotero_collections.clear()
         st.rerun()
 
-tab_ingest, tab_db, tab_ai, tab_discover, tab_gaps = st.tabs(
+tab_ingest, tab_db, tab_ai, tab_discover, tab_gaps, tab_bridge = st.tabs(
     [
         "📥 קליטה וניתוח מקור",
         "📚 מאגר וייצוא Word",
         "🤖 סוכן תחקירן מומחה",
         "🔎 גילוי מקורות ו-Zotero",
         "📊 מפת פערים (7 חוליות)",
+        "ChatGPT Research Bridge",
     ]
 )
 
@@ -1149,3 +1151,7 @@ with tab_gaps:
         df_matrix = pd.DataFrame(matrix_rows)
         st.dataframe(df_matrix, use_container_width=True, hide_index=True)
         st.caption("תאים עם ערך 0 מצביעים על חוליות בשרשרת שטרם תועדו במאגר עבור אותה מדינה (Research Gaps).")
+
+
+with tab_bridge:
+    render_bridge(zot_client, DEFAULT_ZOTERO_COLLECTION)
