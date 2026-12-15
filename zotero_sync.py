@@ -1,107 +1,115 @@
 import io
+import re
+from datetime import datetime
+
 import streamlit as st
-from pyzotero import zotero
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
+from pyzotero import zotero
 
-SCOPES = [
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
-]
+DEFAULT_ZOTERO_COLLECTION = "HACT5MW3"
 
 
 @st.cache_resource
-def get_zotero_client():
-    """מאתחל חיבור לספריית Zotero האישית."""
-    return zotero.Zotero(
-        library_id=st.secrets["ZOTERO_LIBRARY_ID"],
-        library_type="user",
-        api_key=st.secrets["ZOTERO_API_KEY"],
-    )
+def init_zotero_client():
+    uid = st.secrets.get("ZOTERO_USER_ID") or st.secrets.get("ZOTERO_LIBRARY_ID", "")
+    api_key = st.secrets.get("ZOTERO_API_KEY", "")
+    if not (uid and api_key):
+        return None
+    return zotero.Zotero(str(uid).strip(), "user", str(api_key).strip())
 
 
-@st.cache_resource
-def get_drive_service():
-    """מאתחל חיבור ל-Google Drive API עם הרשאות כתיבה."""
-    creds_dict = dict(st.secrets["gcp_service_account"])
-    creds = service_account.Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
-    return build("drive", "v3", credentials=creds)
+@st.cache_data(ttl=120)
+def load_zotero_collections(_zot) -> dict:
+    if not _zot:
+        return {}
+    try:
+        cols = _zot.collections()
+        return {c["data"]["name"]: c["key"] for c in cols}
+    except Exception as e:
+        st.error(
+            f"שגיאה בחיבור ל-Zotero (בדוק ש-ZOTERO_USER_ID הוא המספר ולא שם המשתמש, ושלמפתח יש הרשאת קריאה): {e}"
+        )
+        return {}
 
 
-def list_zotero_collections() -> dict[str, str]:
-    """מחזיר מילון של {שם האוסף: מזהה האוסף} מתוך Zotero."""
-    zot = get_zotero_client()
-    collections = zot.collections()
-    return {col["data"]["name"]: col["key"] for col in collections}
+def fetch_zotero_items(_zot, collection_key: str = DEFAULT_ZOTERO_COLLECTION, limit: int = 50) -> list[dict]:
+    """שולף פריטים מזוטרו ומצמיד לכל פריט את מפתח קובץ ה-PDF המלא אם קיים."""
+    if not _zot:
+        return []
+    try:
+        raw_items = (
+            _zot.collection_items(collection_key, limit=limit * 2)
+            if collection_key
+            else _zot.items(limit=limit * 2)
+        )
+    except Exception as e:
+        st.error(f"שגיאה בשליפת פריטים מ-Zotero: {e}")
+        return []
 
-
-def get_items_with_pdfs_from_collection(collection_key: str) -> list[dict]:
-    """
-    שולף את כל הפריטים מתוך אוסף מוגדר ב-Zotero ומאתר עבור כל פריט
-    את קובץ ה-PDF המצורף (Attachment) ואת מטא-הנתונים הביבליוגרפיים.
-    """
-    zot = get_zotero_client()
-    items = zot.collection_items(collection_key)
-    
-    # מיפוי פריטי-אב (מאמרים/דוחות) וקובצי PDF מצורפים
-    parent_items = {}
     pdf_attachments = {}
-    
-    for item in items:
-        data = item["data"]
-        item_type = data.get("itemType")
-        if item_type == "attachment" and data.get("contentType") == "application/pdf":
+    for it in raw_items:
+        data = it.get("data", {})
+        if data.get("itemType") == "attachment" and data.get("contentType") == "application/pdf":
             parent_key = data.get("parentItem")
             if parent_key:
                 pdf_attachments[parent_key] = {
-                    "attachment_key": item["key"],
-                    "filename": data.get("filename", f"{parent_key}.pdf"),
+                    "attachment_key": data.get("key", ""),
+                    "pdf_filename": data.get("filename") or f"{parent_key}.pdf",
                 }
-        elif item_type not in ("attachment", "note"):
-            creators = data.get("creators", [])
-            authors = ", ".join(
-                f"{c.get('lastName', '')} {c.get('firstName', '')}".strip()
-                for c in creators
-            )
-            parent_items[item["key"]] = {
-                "key": item["key"],
-                "title": data.get("title", "ללא כותרת"),
-                "authors": authors,
-                "date": data.get("date", ""),
-                "doi": data.get("DOI", ""),
-                "url": data.get("url", ""),
-                "publication": data.get("publicationTitle") or data.get("institution", ""),
+
+    parsed = []
+    for it in raw_items:
+        data = it.get("data", {})
+        if data.get("itemType") in ("attachment", "note"):
+            continue
+        item_key = data.get("key", "")
+        creators = data.get("creators", [])
+        authors = [
+            f"{c.get('firstName', '')} {c.get('lastName', '')}".strip() or c.get("name", "")
+            for c in creators[:4]
+        ]
+        year_match = re.search(r"\d{4}", str(data.get("date", "")))
+        att_info = pdf_attachments.get(item_key, {})
+
+        parsed.append(
+            {
+                "zotero_key": item_key,
+                "כותרת": data.get("title", "ללא כותרת"),
+                "מחברים_או_גוף": ", ".join([a for a in authors if a]) or "לא צוין",
+                "שנה": year_match.group(0) if year_match else "",
+                "DOI": data.get("DOI", ""),
+                "קישור": data.get("url", ""),
+                "תקציר": data.get("abstractNote", ""),
+                "attachment_key": att_info.get("attachment_key", ""),
+                "pdf_filename": att_info.get("pdf_filename", ""),
+                "מקור_איתור": "Zotero",
             }
-            
-    results = []
-    for key, meta in parent_items.items():
-        if key in pdf_attachments:
-            meta.update(pdf_attachments[key])
-            results.append(meta)
-            
-    return results
+        )
+        if len(parsed) >= limit:
+            break
+    return parsed
 
 
-def fetch_pdf_bytes_from_zotero(attachment_key: str) -> bytes:
-    """מוריד את הבינארי המלא של קובץ ה-PDF משרתי Zotero Cloud."""
-    zot = get_zotero_client()
-    return zot.file(attachment_key)
+def fetch_zotero_pdf_stream(_zot, attachment_key: str, filename: str) -> io.BytesIO:
+    """מוריד את מלוא קובץ ה-PDF מ-Zotero ומחזיר אובייקט BytesIO מוכן לקריאה ולהעלאה."""
+    pdf_bytes = _zot.file(attachment_key)
+    stream = io.BytesIO(pdf_bytes)
+    stream.name = filename
+    return stream
 
 
-def upload_bytes_to_drive(pdf_bytes: bytes, filename: str, folder_id: str) -> str:
-    """מעלה את קובץ ה-PDF לתיקיית המקורות ב-Google Drive ומחזיר קישור צפייה."""
-    drive_service = get_drive_service()
+def upload_pdf_to_drive(drive_service, uploaded_file, folder_id: str) -> str:
+    """מעלה קובץ PDF (מהעלאה ידנית או מזוטרו) לתיקיית המקורות ב-Google Drive."""
+    if not (drive_service and folder_id and uploaded_file):
+        return ""
+    file_name = getattr(uploaded_file, "name", f"document_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf")
     file_metadata = {
-        "name": filename,
+        "name": file_name,
         "parents": [folder_id],
     }
-    media = MediaIoBaseUpload(
-        io.BytesIO(pdf_bytes),
-        mimetype="application/pdf",
-        resumable=True,
-    )
-    created_file = (
+    uploaded_file.seek(0)
+    media = MediaIoBaseUpload(uploaded_file, mimetype="application/pdf", resumable=True)
+    created = (
         drive_service.files()
         .create(
             body=file_metadata,
@@ -111,4 +119,5 @@ def upload_bytes_to_drive(pdf_bytes: bytes, filename: str, folder_id: str) -> st
         )
         .execute()
     )
-    return created_file.get("webViewLink", "")
+    uploaded_file.seek(0)
+    return created.get("webViewLink", "")
