@@ -20,11 +20,11 @@ def init_zotero_client():
 
 @st.cache_data(ttl=120)
 def load_zotero_collections(_zot) -> dict:
-    """מחזיר מילון של כל האוספים ותיקיות המשנה עם תצוגת היררכיה."""
+    """שולף את כל האוספים ותיקיות המשנה בכל עומק באמצעות all_collections."""
     if not _zot:
         return {}
     try:
-        cols = _zot.everything(_zot.collections())
+        cols = _zot.all_collections()
         by_key = {c["key"]: c["data"] for c in cols}
         result = {}
         for c in cols:
@@ -38,28 +38,8 @@ def load_zotero_collections(_zot) -> dict:
             result[label] = key
         return result
     except Exception as e:
-        st.error(f"שגיאה בחיבור ל-Zotero: {e}")
+        st.error(f"שגיאה בטעינת אוספי Zotero: {e}")
         return {}
-
-
-def _get_descendant_collection_keys(_zot, root_key: str) -> list[str]:
-    """מאתר את מפתח תיקיית האב יחד עם כל מפתחות תיקיות המשנה שמתחתיה."""
-    all_cols = _zot.everything(_zot.collections())
-    children_map = {}
-    for c in all_cols:
-        parent = c["data"].get("parentCollection")
-        if parent:
-            children_map.setdefault(parent, []).append(c["key"])
-
-    keys = [root_key]
-    queue = [root_key]
-    while queue:
-        curr = queue.pop(0)
-        for child_key in children_map.get(curr, []):
-            if child_key not in keys:
-                keys.append(child_key)
-                queue.append(child_key)
-    return keys
 
 
 def fetch_zotero_items(
@@ -68,16 +48,17 @@ def fetch_zotero_items(
     include_subcollections: bool = True,
     limit: int | None = None,
 ) -> list[dict]:
-    """שולף את כל הפריטים מזוטרו (כולל תיקיות משנה) ומאתר קובצי PDF מצורפים."""
+    """שולף את כל הפריטים מתיקיית האב ומכל תיקיות המשנה שלה כולל תגיות וקובצי PDF."""
     if not _zot:
         return []
     try:
         if collection_key:
-            target_keys = (
-                _get_descendant_collection_keys(_zot, collection_key)
-                if include_subcollections
-                else [collection_key]
-            )
+            if include_subcollections:
+                sub_cols = _zot.all_collections(collection_key)
+                target_keys = list({collection_key} | {c["key"] for c in sub_cols})
+            else:
+                target_keys = [collection_key]
+
             raw_items_map = {}
             for k in target_keys:
                 for it in _zot.everything(_zot.collection_items(k)):
@@ -89,6 +70,7 @@ def fetch_zotero_items(
         st.error(f"שגיאה בשליפת פריטים מ-Zotero: {e}")
         return []
 
+    # מיפוי קובצי PDF מצורפים
     pdf_attachments = {}
     for it in raw_items:
         data = it.get("data", {})
@@ -119,6 +101,10 @@ def fetch_zotero_items(
         year_match = re.search(r"\d{4}", str(data.get("date", "")))
         att_info = pdf_attachments.get(item_key, {})
 
+        # חילוץ תגיות Zotero (ידניות ואוטומטיות)
+        raw_tags = data.get("tags", [])
+        tags_list = [t.get("tag", "").strip() for t in raw_tags if t.get("tag", "").strip()]
+
         parsed.append(
             {
                 "zotero_key": item_key,
@@ -127,6 +113,8 @@ def fetch_zotero_items(
                 "שנה": year_match.group(0) if year_match else "",
                 "DOI": data.get("DOI", ""),
                 "כתב_עת_או_מוסד": data.get("publicationTitle") or data.get("institution") or data.get("publisher", ""),
+                "סוג_פריט_זוטרו": data.get("itemType", ""),
+                "תגיות": tags_list,
                 "קישור": data.get("url", ""),
                 "תקציר": data.get("abstractNote", ""),
                 "attachment_key": att_info.get("attachment_key", ""),
