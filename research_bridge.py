@@ -1,4 +1,4 @@
-"""Read-only Zotero export. Keep generated data in this Streamlit session."""
+"""Zotero bridge. Keep generated data in this Streamlit session."""
 import hmac
 import io
 import json
@@ -90,10 +90,10 @@ def render_bridge(client, default):
     if not secret.strip():
         st.info("להפעלת הייצוא יש להגדיר BRIDGE_PASSWORD ב־Streamlit Secrets.")
         return
-    password = st.text_input("סיסמת ייצוא", type="password", key="bridge_password", on_change=clear)
+    password = st.text_input("סיסמת הגשר", type="password", key="bridge_password", on_change=clear)
     if not hmac.compare_digest(password.encode(), secret.encode()):
         if password:
-            st.error("סיסמת הייצוא שגויה.")
+            st.error("סיסמת הגשר שגויה.")
         return
     st.button("נקה את הייצוא ונעל", on_click=lambda: (clear(), state.pop("bridge_password", None)))
     if st.button("טען או רענן אוספים", key="load_bridge_folders"):
@@ -105,6 +105,8 @@ def render_bridge(client, default):
     if "bridge_catalog" not in state:
         return
     labels, folders = state.bridge_catalog
+    from bridge_import import render_import
+    render_import(labels, folders)
     roots = st.multiselect("אוספים לייצוא", sorted(labels, key=labels.get),
                            default=[default] if default in labels else [],
                            format_func=labels.get, key="bridge_roots")
@@ -168,3 +170,4 @@ def render_bridge(client, default):
             if warnings:
                 st.warning("\n\n".join(warnings))
             st.download_button("הורד JSON ל־ChatGPT", content, name, "application/json")
+
