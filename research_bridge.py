@@ -11,7 +11,7 @@ from bridge_import import ROOT
 from bridge_sort import scope as allowed_scope, COUNTRIES
 from bridge_audit import audit, complete
 
-AUDIT_VERSION = 1
+AUDIT_VERSION = 2
 
 
 def paths(client):
@@ -138,6 +138,8 @@ def render_bridge(client, default, generate=None):
     folders = {k: folders[k] for k in allowed}
     from bridge_import import render_import
     render_import(labels, folders)
+    from bridge_repair import render_repair
+    render_repair(client, paths, catalog)
     from bridge_sort import render_sort
     render_sort(catalog, documents, paths)
     from bridge_tags import render_tags
@@ -230,7 +232,14 @@ def render_bridge(client, default, generate=None):
             st.write(f'קבוצות לבדיקה עקב התאמה בכותרת, ב־DOI או בטקסט • {len(report["candidates"])}')
             if report["candidates"]:
                 st.dataframe(report["candidates"], hide_index=True)
-            st.dataframe(report["details"], hide_index=True)
+            st.caption("ההתאמות מיועדות לבדיקה בלבד. DOI בתחילת PDF עשוי להיות ציטוט. אין איחוד או מחיקה אוטומטיים.")
+            st.subheader("סוגי הראיות")
+            st.caption("הצעה לפי פרטי הרשומה, כתובת המקור ותגיות. אינה מעידה על שיפוט מדעי או על יישום בפועל.")
+            from collections import Counter
+            counts = Counter(d["סוג מוצע"] for d in report["details"])
+            st.table([{"סוג מוצע":k,"רשומות":v} for k,v in counts.most_common()])
+            category = st.selectbox("סינון פרטי הדוח בלבד", ["הכול", *sorted(counts)],key="bridge_evidence")
+            st.dataframe([d for d in report["details"] if category=="הכול" or d["סוג מוצע"]==category], hide_index=True)
             if warnings:
                 with st.expander("פירוט בעיות קריאה ב־Zotero"):
                     st.text("\n".join(warnings))

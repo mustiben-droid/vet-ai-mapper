@@ -12,6 +12,9 @@ from bridge_import import HOSTS
 from bridge_sort import COUNTRIES
 
 PUBLIC = HOSTS | set("""
+www.getleo.ai twentynext.nl research.tudelft.nl link.springer.com www.asml.com
+group.mercedes-benz.com media.mercedes-benz.com mencast.com.sg www.hyundaimotorgroup.com
+www.calcalist.co.il cadbench.ai claude.com il.linkedin.com micron.wd1.myworkdayjobs.com
 cos.moe.gov.sg openhansard.sg news.nus.edu.sg www.ite.edu.sg jpace.polytechnic.edu.sg
 www.tp.edu.sg www.sp.edu.sg www.sutd.edu.sg isomer-user-content.by.gov.sg
 www.bibb.de lit.bibb.de www.bwp-zeitschrift.de www.kmk.org www.ihk.de
@@ -81,12 +84,49 @@ def status(row):
     return "ללא טקסט"
 
 
+def evidence(row):
+    host = urlsplit(row.get("url","")).hostname
+    title = row.get("title","").casefold()
+    tags = {t.get("tag") if isinstance(t, dict) else t for t in row.get("tags", [])}
+    if host in {"il.linkedin.com","micron.wd1.myworkdayjobs.com"} or (host=="mencast.com.sg" and "careers" in title):
+        return "גיוס ותיאור תפקיד"
+    if host in {"www.getleo.ai","claude.com","twentynext.nl"} or "Vendor Evidence" in tags:
+        return "דיווח ספק או שותף"
+    if host in {"www.cbs.gov.il","www.isi.fraunhofer.de","www.vdma.eu","vdma.eu"}:
+        return "סקר או דוח מחקר"
+    if host=="www.calcalist.co.il":
+        return "עיתונות • בדוק חסות"
+    if host=="cadbench.ai":
+        return "מבחן יכולת טכנולוגית"
+    if host in {"www.asml.com","group.mercedes-benz.com"}:
+        return "הנחיות חברה"
+    if row.get("itemType") in {"journalArticle","bookSection","conferencePaper","thesis"} or host in {"link.springer.com","research.tudelft.nl"}:
+        return "פרסום אקדמי"
+    if "Curriculum" in tags or re.search("rahmenplan|rahmenlehrplan|higher-nitec|מדריך למורה",title):
+        return "תוכנית לימודים והנחיות הוראה"
+    if "Policy" in tags or re.search("handlungsempfehlungen|landelijke-richtlijn|hozer2026|nationale_ki|strategie|policy_briefs",title):
+        return "מדיניות והמלצות"
+    if "Industry Practice" in tags or host in {"www.hyundaimotorgroup.com","mencast.com.sg","media.mercedes-benz.com"}:
+        return "תיעוד תעשייתי"
+    return "לבדיקה"
+
+
+def recommendation(keys, types, lookup):
+    parents = [k for k in keys if lookup[k].get("itemType") != "attachment"]
+    if len(parents)==1:
+        return "בדוק צירוף הקובץ לרשומה "+parents[0]+" לאחר אימות כותרת ומחברים"
+    if "טקסט" in types or "DOI" in types:
+        return "השווה גרסה, הערות, שיוכים ותגיות לפני איחוד ידני"
+    return "התאמה ראשונית בלבד • יש לבדוק את המקור"
+
+
 def audit(records):
     groups = defaultdict(set)
     counts = {name:defaultdict(int) for name in [*COUNTRIES, "ללא תיקיית מדינה", "סך רשומות"]}
     details = []
     for r in records:
         key = r["zotero_key"]
+        r["evidence_suggestion"] = evidence(r)
         countries = r.get("countries") or ["ללא תיקיית מדינה"]
         label = status(r)
         for name in countries + ["סך רשומות"]:
@@ -97,8 +137,11 @@ def audit(records):
         if title:
             groups["כותרת", title].add(key)
         doi = re.search(r"10\.\d{4,9}/\S+", r.get("DOI","") or r.get("extra",""), re.I)
+        if not doi:
+            prefix = " ".join(p["text"] for doc in r.get("pdfs",[]) for p in doc["pages"][:4])[:4500]
+            doi = re.search(r"10\.\d{4,9}/[-._;()/:A-Z0-9]+",prefix,re.I)
         if doi:
-            groups["DOI", doi[0].casefold()].add(key)
+            groups["DOI", doi[0].casefold().rstrip(".,;")].add(key)
         docs = r.get("pdfs", [])
         online = r.get("online", {})
         for doc in docs + [online]:
@@ -110,9 +153,10 @@ def audit(records):
         pdf = "לא נבדק" if "pdfs" not in r else "אין קובץ"
         if docs:
             pdf = ", ".join(d["status"] for d in docs)
-        details.append({"מזהה":key,"מקור":r.get("title",""),"שיוך":", ".join(countries),
+        details.append({"מזהה":key,"סוג מוצע":r["evidence_suggestion"],"מקור":r.get("title",""),"שיוך":", ".join(countries),
                         "תוכן":label,"PDF בזוטרו":"error" if r.get("pdf_error") else pdf,
                         "רשת":online.get("status","—")})
+    lookup = {r["zotero_key"]:r for r in records}
     titles = {r["zotero_key"]:r.get("title","") for r in records}
     matches = defaultdict(list)
     for (kind, _), keys in groups.items():
@@ -120,5 +164,5 @@ def audit(records):
             matches[tuple(sorted(keys))].append(kind)
     columns = ["PDF","PDF חלקי","PDF מהרשת","אתר","תקציר בלבד","ללא טקסט"]
     return {"coverage":[{"מדינה":n,"רשומות":sum(v.values()),**{k:v[k] for k in columns}} for n,v in counts.items()],
-            "candidates":[{"מקור":titles[keys[0]], "מזהים":", ".join(keys),"התאמה":", ".join(sorted(set(types)))}
+            "candidates":[{"המלצה":recommendation(keys,types,lookup), "מקורות":" | ".join(titles[k] for k in keys), "מזהים":", ".join(keys),"התאמה":", ".join(sorted(set(types)))}
                           for keys,types in matches.items()], "details":details}

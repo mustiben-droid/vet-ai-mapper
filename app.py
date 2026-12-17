@@ -1161,9 +1161,9 @@ def generate_tag_suggestions(prompt):
 
 with tab_bridge:
     # Do not fall back to an older bridge with unrestricted collection selection.
-    if getattr(research_bridge, "AUDIT_VERSION", 0) != 1:
+    if getattr(research_bridge, "AUDIT_VERSION", 0) != 2:
         importlib.reload(research_bridge)
-    if getattr(research_bridge, "AUDIT_VERSION", 0) == 1:
+    if getattr(research_bridge, "AUDIT_VERSION", 0) == 2:
         research_bridge.render_bridge(
             zot_client, DEFAULT_ZOTERO_COLLECTION,
             generate=generate_tag_suggestions if gemini_client is not None else None,

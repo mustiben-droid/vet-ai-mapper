@@ -1,5 +1,6 @@
 """Session-only RIS preview and additive Zotero import."""
 import html
+import hashlib
 import re
 import tempfile
 from pathlib import Path
@@ -10,7 +11,15 @@ import streamlit as st
 from pyzotero import zotero
 
 ROOT = "HACT5MW3"
-HOSTS = {"www.ial.edu.sg", "file.go.gov.sg", "ojs.aaai.org", "arxiv.org", "www.moe.gov.sg"}
+HOSTS = {"www.ial.edu.sg", "file.go.gov.sg", "ojs.aaai.org", "arxiv.org", "www.moe.gov.sg",
+         "www.isi.fraunhofer.de", "star-ai.eu", "www.star-ai.eu", "www.cbs.gov.il",
+         "www.vdma.eu", "vdma.eu", "isomer-user-content.by.gov.sg",
+         "www.kmk.org", "www.ihk.de", "ovis-kennisbank.nl", "www.bwp-zeitschrift.de"}
+
+
+def pdf_link(url):
+    path = urlsplit(url).path.lower()
+    return path.endswith(".pdf") or ".pdf/" in path or "/article/download/" in path
 
 
 def creator(name):
@@ -121,10 +130,11 @@ def attach(uid, token, parent, url):
                     if f.read(5) != b"%PDF-":
                         return False
                 client = zotero.Zotero(uid, "user", token)
-                result = client.attachment_simple([str(path)], parentid=parent)
-                return bool(result.get("success")) and any(
-                    x["data"].get("md5") and x["data"].get("contentType") == "application/pdf"
-                    for x in client.children(parent))
+                digest = hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+                client.attachment_simple([str(path)], parentid=parent)
+                return any(
+                    x["data"].get("md5") == digest and x["data"].get("parentItem") == parent
+                    for x in client.everything(client.children(parent)))
     return False
 
 
@@ -142,7 +152,7 @@ def save(api, dest, rows, flags, pdf, uid, token):
             except Exception:
                 status.append("שמירת הערה לא אומתה")
         url = item["url"]
-        if pdf and (urlsplit(url).path.lower().endswith(".pdf") or "/article/download/" in url):
+        if pdf and pdf_link(url):
             try:
                 ok = attach(uid, token, key, url)
             except Exception:
