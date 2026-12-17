@@ -1,6 +1,5 @@
 import base64
 import importlib
-import inspect
 import io
 import json
 import re
@@ -1161,14 +1160,13 @@ def generate_tag_suggestions(prompt):
 
 
 with tab_bridge:
-    # A running Streamlit worker may still have the two-argument bridge from before deployment.
-    if "generate" not in inspect.signature(research_bridge.render_bridge).parameters:
+    # Do not fall back to an older bridge with unrestricted collection selection.
+    if getattr(research_bridge, "AUDIT_VERSION", 0) != 1:
         importlib.reload(research_bridge)
-    if "generate" in inspect.signature(research_bridge.render_bridge).parameters:
+    if getattr(research_bridge, "AUDIT_VERSION", 0) == 1:
         research_bridge.render_bridge(
             zot_client, DEFAULT_ZOTERO_COLLECTION,
             generate=generate_tag_suggestions if gemini_client is not None else None,
         )
     else:
-        st.warning("גרסת הגשר הקודמת עדיין פעילה. להפעלת התיוג יש להפעיל מחדש את האפליקציה ב־Streamlit Cloud.")
-        research_bridge.render_bridge(zot_client, DEFAULT_ZOTERO_COLLECTION)
+        st.warning("גרסת הגשר הקודמת עדיין פעילה. להפעלת הדוח יש להפעיל מחדש את האפליקציה ב־Streamlit Cloud.")

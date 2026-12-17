@@ -56,7 +56,8 @@ def classify(row, docs, generate):
         partial |= doc["status"] != "ok"
         for p in doc["pages"]:
             if p["text"].strip():
-                sources.append((f"PDF {i} · עמ׳ {p['page']}", p["text"]))
+                label = "אתר" if doc.get("kind") == "HTML" else f"PDF {i} · עמ׳ {p['page']}"
+                sources.append((label, p["text"]))
     if not sources:
         return [], "אין תקציר או טקסט קריא", "unclear"
     chunks, batch, size = [], [], 0
@@ -154,7 +155,9 @@ def render_tags(catalog, documents, paths, generate):
         full = st.checkbox("כלול טקסט מכל עמודי ה־PDF הקריאים", True, key="bridge_full"+run)
         if generate is None:
             st.warning("אין חיבור Gemini. אפשר לתייג ידנית.")
-        consent = st.checkbox("אני מאשר שליחת כותרות, תקצירים וטקסט PDF לפי הבחירה ל־Google Gemini. יש לבחור רק חומר שמותר לשתף. ייתכנו עלויות API.", key="bridge_agree"+run+str(full))
+        cache = state.get("bridge_online_docs", {})
+        include_web = bool(cache) and st.checkbox("כלול גם טקסט משלים מהדוח האחרון בניתוח Gemini", key="bridge_web_tags"+run)
+        consent = st.checkbox("אני מאשר שליחת כותרות, תקצירים וטקסט PDF או אתר לפי הבחירה ל־Google Gemini. יש לבחור רק חומר שמותר לשתף. ייתכנו עלויות API.", key="bridge_agree"+run+str(full)+str(include_web))
         st.caption(f"נבחרו {len(chosen)} מקורות. ניתוח חוזר יחליף את ההצעות והעריכות שטרם נשמרו עבורם.")
         if st.button("נתח את הבחירה", disabled=not (chosen and consent and generate), key="bridge_go"+run):
             client = zotero.Zotero(uid, "user", token)
@@ -162,6 +165,8 @@ def render_tags(catalog, documents, paths, generate):
             for i, k in enumerate(chosen):
                 try:
                     docs = list(documents(client, rows[k])) if full else []
+                    if include_web and k in cache and cache[k][0] == rows[k].get("url"):
+                        docs.append(cache[k][1])
                     tags, note, level = classify(rows[k], docs, generate)
                     analyses[k] = (tags, ("תקציר בלבד · " if not docs else "") + note, level)
                 except Exception:

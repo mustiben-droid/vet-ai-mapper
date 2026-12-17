@@ -1,11 +1,17 @@
 """Zotero bridge. Keep generated data in this Streamlit session."""
 import hmac
+import re
 import io
 import json
 from datetime import datetime, timezone
 
 import streamlit as st
 from pypdf import PdfReader
+from bridge_import import ROOT
+from bridge_sort import scope as allowed_scope, COUNTRIES
+from bridge_audit import audit, complete
+
+AUDIT_VERSION = 1
 
 
 def paths(client):
@@ -21,7 +27,10 @@ def paths(client):
 
 
 def catalog(client, folders, selected, recursive):
+    allowed = allowed_scope(folders)
     keys = set(selected)
+    if not keys <= allowed:
+        raise ValueError("Collection outside research scope")
     if recursive:
         while True:
             more = {k for k, v in folders.items() if v.get("parentCollection") in keys} - keys
@@ -41,6 +50,22 @@ def catalog(client, folders, selected, recursive):
             row = {f: data[f] for f in fields if data.get(f)}
             row["tags"] = [t["tag"] for t in data.get("tags", []) if t.get("tag")]
             row["zotero_key"] = item["key"]
+            membership = set(data.get("collections", [])) & allowed
+            membership.add(key)
+            membership.update(rows.get(item["key"], {}).get("collection_keys", []))
+            row["collection_keys"] = sorted(membership)
+            row["collection_names"] = [folders[k]["name"] for k in sorted(membership)]
+            branch = set(membership)
+            for k in membership:
+                while k != ROOT:
+                    k = folders[k]["parentCollection"]
+                    branch.add(k)
+            names = {folders[k]["name"].casefold().strip() for k in branch}
+            row["countries"] = [n for n,h in COUNTRIES.items()
+                                if n.casefold() in names or h in names or (n=="Netherlands" and "holland" in names)]
+            doi = re.search(r"10\.\d{4,9}/\S+",data.get("extra",""))
+            if doi and not row.get("DOI"):
+                row["DOI"] = doi[0]
             rows[item["key"]] = row
     return dict(sorted(rows.items(), key=lambda x: x[1].get("dateAdded", ""), reverse=True))
 
@@ -105,22 +130,31 @@ def render_bridge(client, default, generate=None):
     if "bridge_catalog" not in state:
         return
     labels, folders = state.bridge_catalog
+    if ROOT not in folders:
+        st.error("אוסף הדוקטורט לא נמצא. הייצוא חסום.")
+        return
+    allowed = allowed_scope(folders)
+    labels = {k: labels[k] for k in allowed}
+    folders = {k: folders[k] for k in allowed}
     from bridge_import import render_import
     render_import(labels, folders)
     from bridge_sort import render_sort
     render_sort(catalog, documents, paths)
     from bridge_tags import render_tags
     render_tags(catalog, documents, paths, generate)
+    st.subheader("דוח תקינות וייצוא • אוסף הדוקטורט בלבד")
+    st.caption("הספירה מבוססת על שיוך ב־Zotero. רשומה שמשויכת גם למחקר אחר עדיין תיכלל אם היא באוסף הדוקטורט.")
     roots = st.multiselect("אוספים לייצוא", sorted(labels, key=labels.get),
-                           default=[default] if default in labels else [],
-                           format_func=labels.get, key="bridge_roots")
+                           default=[ROOT],
+                           format_func=labels.get, key="bridge_vet_roots")
     recursive = st.checkbox("כלול תתי־אוספים בכל עומק", True, key="bridge_recursive")
-    scope = (tuple(roots), recursive)
+    scope = (AUDIT_VERSION, tuple(roots), recursive)
     if st.button("טען מקורות לבחירה", disabled=not roots):
         for k in ("bridge_rows", "bridge_result", "bridge_selected"):
             state.pop(k, None)
         try:
-            state.bridge_rows = (scope, catalog(client, folders, roots, recursive))
+            _, current = paths(client)
+            state.bridge_rows = (scope, catalog(client, current, roots, recursive))
         except Exception:
             st.error("טעינת המקורות נכשלה. נסה לרענן את האוספים.")
     old, rows = state.get("bridge_rows", (None, {}))
@@ -140,13 +174,24 @@ def render_bridge(client, default, generate=None):
                                 format_func=lambda k: f"{rows[k].get('title', 'ללא כותרת')} [{k}]")
     full = st.checkbox("כלול טקסט מכל קובצי ה־PDF המצורפים, לפי עמודים", key="bridge_full")
     st.caption("הקובץ כולל גם תקצירים, כתובות מקור ותגיות. יש לשתף רק חומרים שמותר לך להעביר. אין OCR.")
-    signature = (scope, tuple(chosen), full, since)
+    online = full and st.checkbox("כשאין טקסט PDF, נסה לקרוא את קישור המקור באתר ציבורי מאושר", key="bridge_online")
+    if online:
+        st.caption("פנייה לקישורים הישירים בלבד. תוכן האתר עשוי להיות חלקי. הטקסט נשמר בייצוא ובהפעלה זו בלבד, ללא צירוף ל־Zotero.")
+    signature = (scope, tuple(chosen), full, since, online)
     if st.button(f"הכן ייצוא של {len(chosen)} מקורות", disabled=not chosen):
         state.pop("bridge_result", None)
+        try:
+            _, current = paths(client)
+            fresh = catalog(client, current, roots, recursive)
+            if not set(chosen) <= set(fresh):
+                raise ValueError()
+        except Exception:
+            st.error("לא ניתן לאמת את שיוך כל המקורות לאוסף הדוקטורט. טען מחדש את האוספים.")
+            return
         records, warnings = [], []
         progress = st.progress(0)
         for i, key in enumerate(chosen, 1):
-            record = rows[key].copy()
+            record = fresh[key].copy()
             if full:
                 try:
                     docs = list(documents(client, record))
@@ -161,17 +206,33 @@ def render_bridge(client, default, generate=None):
                 except Exception:
                     record["pdf_error"] = True
                     warnings.append(f"{key} — שליפת רשימת הקבצים נכשלה")
+            if online:
+                complete(record)
             records.append(record)
             progress.progress(i / len(chosen))
         now = datetime.now(timezone.utc)
-        payload = {"exported_at": now.isoformat(), "pdf_text_requested": full,
+        report = audit(records)
+        state.bridge_online_docs = {r["zotero_key"]:(r["url"], r["online"]) for r in records
+                                    if r.get("online", {}).get("pages")}
+        payload = {"root":ROOT, "collections":roots, "recursive":recursive, "audit":report,
+                   "online_requested":online,"exported_at": now.isoformat(), "pdf_text_requested": full,
                    "items": records, "warnings": warnings}
         state.bridge_result = (signature, json.dumps(payload, ensure_ascii=False, indent=2).encode(),
-                               warnings, now.strftime("zotero_%Y%m%d_%H%M%S.json"))
+                               report, warnings, now.strftime("zotero_%Y%m%d_%H%M%S.json"))
     if "bridge_result" in state:
-        saved, content, warnings, name = state.bridge_result
+        saved, content, report, warnings, name = state.bridge_result
         if saved == signature:
+            st.subheader("כיסוי לפי תיקיות מדינה")
+            if not full:
+                st.warning("לא נבדקו קובצי PDF. נתוני התוכן מתייחסים למטא־נתונים בלבד.")
+            st.caption("מקור עשוי להיכלל בכמה מדינות ונספר פעם אחת בסך הכול. רישום טקסט מעיד על חילוץ בלבד.")
+            st.dataframe(report["coverage"], hide_index=True)
+            st.write(f'קבוצות לבדיקה עקב התאמה בכותרת, ב־DOI או בטקסט • {len(report["candidates"])}')
+            if report["candidates"]:
+                st.dataframe(report["candidates"], hide_index=True)
+            st.dataframe(report["details"], hide_index=True)
             if warnings:
-                st.warning("\n\n".join(warnings))
+                with st.expander("פירוט בעיות קריאה ב־Zotero"):
+                    st.text("\n".join(warnings))
             st.download_button("הורד JSON ל־ChatGPT", content, name, "application/json")
 
