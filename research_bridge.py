@@ -107,6 +107,8 @@ def render_bridge(client, default):
     labels, folders = state.bridge_catalog
     from bridge_import import render_import
     render_import(labels, folders)
+    from bridge_sort import render_sort
+    render_sort(catalog, documents, paths)
     roots = st.multiselect("אוספים לייצוא", sorted(labels, key=labels.get),
                            default=[default] if default in labels else [],
                            format_func=labels.get, key="bridge_roots")
