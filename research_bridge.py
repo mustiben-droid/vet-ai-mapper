@@ -73,7 +73,7 @@ def documents(client, row):
         yield doc
 
 
-def render_bridge(client, default):
+def render_bridge(client, default, generate=None):
     st.subheader("ChatGPT Research Bridge")
     st.caption("ייצוא מ־Zotero לקובץ JSON להעלאה ידנית. אין שליחה אוטומטית ל־ChatGPT או ל־Drive.")
     state = st.session_state
@@ -109,6 +109,8 @@ def render_bridge(client, default):
     render_import(labels, folders)
     from bridge_sort import render_sort
     render_sort(catalog, documents, paths)
+    from bridge_tags import render_tags
+    render_tags(catalog, documents, paths, generate)
     roots = st.multiselect("אוספים לייצוא", sorted(labels, key=labels.get),
                            default=[default] if default in labels else [],
                            format_func=labels.get, key="bridge_roots")

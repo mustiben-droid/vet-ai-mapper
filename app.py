@@ -1154,4 +1154,8 @@ with tab_gaps:
 
 
 with tab_bridge:
-    render_bridge(zot_client, DEFAULT_ZOTERO_COLLECTION)
+    render_bridge(zot_client, DEFAULT_ZOTERO_COLLECTION,
+                  (lambda prompt: generate_with_fallback(gemini_client, prompt,
+                   types.GenerateContentConfig(temperature=0, response_mime_type="application/json")))
+                  if gemini_client else None)
+
