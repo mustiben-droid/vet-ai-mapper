@@ -31,7 +31,10 @@ Return only JSON {"scope":"direct|background|unclear","tags":[],"reason":"Hebrew
 direct requires explicit AI AND technical vocational education. General education and national AI policy
 without explicit VET are unclear. Relevant industrial use without VET or AI as a standalone specialization
 is background only. Distinguish learning AI, learning with AI, and performing occupational tasks with AI.
-Only tag supported main topics, max 6. No implementation from recommendations, no adoption lag
+Select up to 6 supported tags independently across evidence type, role of AI, implementation,
+constraints, assessment and engineering. Copy exact allowed labels. A curriculum piloted in VET
+with reported participant results can merit Curriculum, Implementation and Empirical Evidence together.
+Do not infer empirical results from a planned pilot. No implementation from recommendations, no adoption lag
 without explicit comparison to industry, no deliberate restriction inferred from technical obstacles.
 Distinguish privacy, ethics, licensing and dependence on proprietary vendors. Distinguish evidence of
 assessment from an assessment recommendation. Knowledge vs. Verification concerns independent execution
@@ -163,23 +166,52 @@ def render_tags(catalog, documents, paths, generate):
                     analyses[k] = (tags, ("תקציר בלבד · " if not docs else "") + note, level)
                 except Exception:
                     analyses[k] = ([], "שגיאה בקריאת המקור או בניתוח. נסה שוב.", "unclear")
-                state.pop("bridge_choice"+run+k, None)
+                # Give every fresh analysis its own editor, independent of prior browser widget values.
+                state["bridge_revision"+run+k] = uuid4().hex
                 bar.progress((i+1)/len(chosen))
             bar.empty()
         changes = {}
+        analyzed = sum(k in analyses for k in chosen)
+        proposed = sum(bool(analyses[k][0]) for k in chosen if k in analyses)
+        if analyzed:
+            st.info(f"התקבלו הצעות ל־{proposed} מתוך {analyzed} מקורות שעברו ניסיון ניתוח. תגיות חדשות מסומנות מראש וניתנות לעריכה.")
+        if chosen and not analyzed and generate is not None:
+            st.caption("לחץ על ״נתח את הבחירה״ לקבלת תגיות מוצעות לכל מקור.")
         for k in sorted(chosen, key=lambda x: CORE not in analyses.get(x, ([],))[0]):
+            if k not in analyses and generate is not None:
+                continue
             tags, note, level = analyses.get(k, ([], "ללא ניתוח", "unclear"))
             old = rows[k]["tags"]
             existing = {norm(t) for t in old}
             label = {"direct":"ישיר", "background":"רקע", "unclear":"לבדיקה"}[level]
-            if CORE in tags or norm(CORE) in existing:
-                st.warning("★ VET CORE · " + label)
+            st.divider()
             st.text(title(k))
             st.caption(label + " • תגיות קיימות: " + ", ".join(old))
             st.text(note)
             options = [t for t in OPTIONS if norm(t) not in existing]
-            picks = st.multiselect("תגיות להוספה", options, default=[t for t in tags if t in options],
-                                   key="bridge_choice"+run+k)
+            suggested = [t for t in tags if t in options]
+            if tags:
+                st.write("**הצעת המערכת**")
+                st.text(" · ".join(tags))
+                if not suggested:
+                    st.caption("כל התגיות המוצעות כבר קיימות ב־Zotero.")
+            else:
+                st.caption("אין הצעה אוטומטית. אפשר לבחור תגיות ידנית.")
+            revision = state.get("bridge_revision"+run+k, "initial")
+            editor = "bridge_review"+run+k+revision
+            if suggested:
+                st.button("שחזר את הצעת המערכת", key="bridge_reset"+run+k+revision,
+                          on_click=state.__setitem__, args=(editor, suggested))
+            if editor not in state:
+                state[editor] = list(suggested)
+            picks = st.multiselect("תגיות להוספה • אפשר להסיר או להוסיף", options, key=editor)
+            if norm(CORE) in existing:
+                st.warning(CORE + " · כבר קיים ב־Zotero")
+            elif CORE in picks:
+                st.warning(CORE + " · נבחר לשמירה")
+            elif CORE in tags:
+                st.caption(CORE + " · הוצע אך לא יישמר")
+            st.text("לשמירה באישור שלך • " + (" · ".join(picks) or "אין תגיות חדשות"))
             if picks:
                 changes[k] = picks
         st.caption("רק התגיות שנבחרו יתווספו. ביטול סימון אינו מוחק תגיות קיימות.")
