@@ -127,6 +127,29 @@ def save(api, changes):
     return results
 
 
+def match_plan(plan, rows):
+    if plan["format"] != "vet-tags-1" or plan["root"] != ROOT:
+        raise ValueError()
+    found, skipped = {}, []
+    items = plan["items"]
+    if not isinstance(items, list) or not 1 <= len(items) <= 500:
+        raise ValueError()
+    seen = set()
+    for entry in items:
+        k, tags = entry["key"], entry["tags"]
+        if (not isinstance(k, str) or k in seen or not isinstance(tags, list)
+                or not tags or any(t not in OPTIONS for t in tags)
+                or not isinstance(entry["title"], str) or not isinstance(entry["basis"], str)):
+            raise ValueError()
+        seen.add(k)
+        if k not in rows or norm(rows[k].get("title","")) != norm(entry["title"]):
+            skipped.append(k)
+            continue
+        found[k] = (list(dict.fromkeys(tags)), entry["basis"][:400],
+                    "direct" if CORE in tags else "unclear")
+    return found, skipped
+
+
 def render_tags(catalog, documents, paths, generate):
     state = st.session_state
     with st.expander("תיוג מחקרי לפי תוכן · ★ VET CORE"):
@@ -149,6 +172,23 @@ def render_tags(catalog, documents, paths, generate):
         run, rows, analyses = state.bridge_tag_data
         def title(k):
             return (rows[k].get("title") or "ללא כותרת") + " · " + k
+        plan_file = st.file_uploader("ייבוא הצעות תיוג מקובץ JSON", type=["json"], key="plan"+run)
+        if plan_file and st.button("טען הצעות לבדיקה ללא Gemini", key="import"+run):
+            try:
+                if plan_file.size > 2000000:
+                    raise ValueError()
+                matches, skipped = match_plan(json.loads(plan_file.getvalue()), rows)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                st.error("קובץ תיוג לא תקין או אוסף שגוי")
+            else:
+                if skipped:
+                    st.warning("דילוג עקב מזהה חסר או כותרת שונה • " + ", ".join(skipped))
+                if matches:
+                    analyses.update(matches)
+                    state["bridge_pick"+run] = list(matches)
+                    for k in matches:
+                        state["bridge_revision"+run+k] = uuid4().hex
+                    st.info("ההצעות נטענו לבדיקה בלבד. שמירה בתחתית הרשימה.")
         if st.button("בחר את כל המקורות באוסף ובתתי־האוספים", key="bridge_alltags"+run):
             state["bridge_pick"+run] = list(rows)
         chosen = st.multiselect("בחר מקורות לניתוח", list(rows), format_func=title, key="bridge_pick"+run)
