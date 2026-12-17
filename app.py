@@ -1,4 +1,6 @@
 import base64
+import importlib
+import inspect
 import io
 import json
 import re
@@ -21,7 +23,7 @@ from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from pypdf import PdfReader
 
-from research_bridge import render_bridge
+import research_bridge
 from zotero_sync import (
     DEFAULT_ZOTERO_COLLECTION,
     fetch_zotero_items,
@@ -1153,9 +1155,20 @@ with tab_gaps:
         st.caption("תאים עם ערך 0 מצביעים על חוליות בשרשרת שטרם תועדו במאגר עבור אותה מדינה (Research Gaps).")
 
 
-with tab_bridge:
-    render_bridge(zot_client, DEFAULT_ZOTERO_COLLECTION,
-                  (lambda prompt: generate_with_fallback(gemini_client, prompt,
-                   types.GenerateContentConfig(temperature=0, response_mime_type="application/json")))
-                  if gemini_client else None)
+def generate_tag_suggestions(prompt):
+    config = types.GenerateContentConfig(temperature=0, response_mime_type="application/json")
+    return generate_with_fallback(gemini_client, prompt, config)
 
+
+with tab_bridge:
+    # A running Streamlit worker may still have the two-argument bridge from before deployment.
+    if "generate" not in inspect.signature(research_bridge.render_bridge).parameters:
+        importlib.reload(research_bridge)
+    if "generate" in inspect.signature(research_bridge.render_bridge).parameters:
+        research_bridge.render_bridge(
+            zot_client, DEFAULT_ZOTERO_COLLECTION,
+            generate=generate_tag_suggestions if gemini_client is not None else None,
+        )
+    else:
+        st.warning("גרסת הגשר הקודמת עדיין פעילה. להפעלת התיוג יש להפעיל מחדש את האפליקציה ב־Streamlit Cloud.")
+        research_bridge.render_bridge(zot_client, DEFAULT_ZOTERO_COLLECTION)
