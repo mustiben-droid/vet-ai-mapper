@@ -1127,6 +1127,7 @@ with tab_ai:
 
     pdf_pending = False
     search_docs = []
+    pdf_candidates = []
     secret = str(st.secrets.get("BRIDGE_PASSWORD",""))
     unlocked = bool(zot_client and secret.strip() and hmac.compare_digest(
         str(st.session_state.get("bridge_password","")).encode(),secret.encode()))
@@ -1146,7 +1147,7 @@ with tab_ai:
                 return library_revision(uid,token,research_bridge.ROOT)
             pdf_hint = "לחץ על בנה או עדכן אינדקס PDF בחלק העליון של לשונית הסוכן."
             if st.session_state.get("bridge_index_scope") != scope_token:
-                for name in ("bridge_doctoral_index","bridge_restore_checked","bridge_index_notice","bridge_pdf_consent","bridge_pdf_choice"):
+                for name in ("bridge_doctoral_index","bridge_restore_checked","bridge_index_notice","bridge_pdf_grants","bridge_pdf_choice"):
                     st.session_state.pop(name,None)
                 st.session_state.bridge_index_scope=scope_token
             snapshot=memory["snapshot"]
@@ -1159,7 +1160,7 @@ with tab_ai:
                     st.info("נדרש עדכון. קבצים בעלי גרסה זהה ייקראו מהזיכרון.")
             force=st.checkbox("הורד וחלץ מחדש גם קבצים שלא השתנו",value=False,key="bridge_force_pdf")
             if st.button("בנה או עדכן אינדקס PDF"):
-                for name in ("bridge_pdf_consent","bridge_pdf_choice","bridge_doctoral_index","bridge_index_notice"):
+                for name in ("bridge_pdf_grants","bridge_pdf_choice","bridge_doctoral_index","bridge_index_notice"):
                     st.session_state.pop(name,None)
                 try:
                     with memory["lock"]:
@@ -1189,7 +1190,6 @@ with tab_ai:
                     labels = {d["file"]:f"{d['file']} · {d['meta'] or d['title']} · {len(d['pages'])}/{d['total']} עמודים עם טקסט" for d in docs}
                     def reset_pdf_choice():
                         st.session_state.pop("bridge_pdf_choice",None)
-                        st.session_state.pop("bridge_pdf_consent",None)
                     lookup=st.text_input("הדבק מזהה Zotero או הקלד שם מאמר מלא או חלקי",
                         placeholder="QA667BKI או Developing Vocational Education",
                         key="bridge_pdf_lookup",on_change=reset_pdf_choice,
@@ -1207,9 +1207,8 @@ with tab_ai:
                         pdf_hint="בחר קובץ מבין ההתאמות." if matches else "לא נמצא PDF באינדקס. נסה חלק מהכותרת או מזהה אחר, או נקה את החיפוש."
                         st.warning(pdf_hint)
                     else:
-                        pdf_hint="סמן את אישור שליחת קטעי PDF ל־Gemini בחלק העליון של לשונית הסוכן."
-                        if st.checkbox("אני מאשר לשלוח ל־Gemini קטעי PDF רלוונטיים מהבחירה בשיחה זו",key="bridge_pdf_consent"):
-                            search_docs=[d for d in docs if not selected_pdf or d["file"]==selected_pdf]
+                        pdf_candidates=[d for d in docs if not selected_pdf or d["file"]==selected_pdf]
+                        pdf_hint="לא אושרה שליחת קטעים מהבחירה הנוכחית."
     # --- בלוק טעינת מאמר ממוקד מ-Zotero לפני הכנסה לאקסל ---
     with st.expander("📖 התייעצות על מאמר ספציפי מ-Zotero (לפני הכנסה לאקסל)", expanded=True):
         if not zot_client:
@@ -1281,8 +1280,8 @@ with tab_ai:
                                 st.error(f"שגיאה בטעינת המאמר מ-Zotero: {e}")
 
         focused_paper = st.session_state.get("focused_zotero_paper")
-        if search_docs:
-            st.info("החיפוש מוגבל לקובץ "+selected_pdf if selected_pdf else "חיפוש PDF פעיל בכל אוסף הדוקטורט. מאמר במוקד מגביל את החיפוש אליו.")
+        if pdf_candidates:
+            st.caption("בחירת הקובץ ואישור שליחת הקטעים מוצגים ליד תיבת השאלה.")
         elif not focused_paper:
             st.info("הסוכן מקבל את הרשומות המסוננות ותור הקריאה. קובצי המקור אינם נטענים אוטומטית לשיחה.")
         elif not focused_paper.get("source_mode","").startswith("חילוץ") or "90,000" in focused_paper.get("source_mode",""):
@@ -1355,6 +1354,23 @@ with tab_ai:
 
     current_focus = st.session_state.get("focused_zotero_paper") or {}
     conflict = bool(selected_pdf and current_focus)
+    if pdf_candidates and not conflict and not current_focus.get("pages"):
+        grants=st.session_state.setdefault("bridge_pdf_grants",set())
+        selection=selected_pdf or "*"
+        scope_label=labels[selected_pdf] if selected_pdf else f"כל אוסף הדוקטורט ({len(pdf_candidates)} קבצים)"
+        st.text("בחירת PDF • "+scope_label)
+        if selection not in grants and "*" not in grants:
+            st.caption("האישור נשמר לשיחה זו עד ביטול, נעילת הגשר או בנייה מחדש של האינדקס.")
+            if st.button("אשר שליחת קטעים ל־Gemini מהקובץ הנבחר" if selected_pdf else "אשר שליחת קטעים ל־Gemini מכל אוסף הדוקטורט",
+                         key="bridge_allow_"+selection,type="primary"):
+                st.session_state.bridge_pdf_grants=grants | {selection}
+                st.rerun()
+            pdf_hint="לחץ על כפתור האישור שמעל תיבת השאלה."
+        else:
+            search_docs=pdf_candidates
+            if st.button("בטל את כל אישורי שליחת הקטעים מהאינדקס",key="bridge_revoke_grants"):
+                st.session_state.bridge_pdf_grants=set()
+                st.rerun()
     if conflict:
         st.warning("נבחרו שני מקורות במקביל. הסר את המאמר הממוקד או החזר את בורר האינדקס לכל האוסף.")
     elif current_focus.get("pages"):
@@ -1363,7 +1379,8 @@ with tab_ai:
         st.success("חיפוש PDF פעיל • "+(selected_pdf or f"{len(search_docs)} קבצים באינדקס"))
     else:
         st.warning("חיפוש PDF כבוי. "+pdf_hint)
-    chat_prompt = st.chat_input("שאל את התחקירן המומחה על המאמר הטעון מ-Zotero או על המאגר...")
+    blocked=bool(conflict or pdf_pending or (selected_pdf and not search_docs))
+    chat_prompt = st.chat_input("השלם את בחירת המקור והאישור כדי לשאול" if blocked else "שאל על המאמר או על המאגר...",disabled=blocked)
     active_query = preset_queries[chosen_preset] if (run_preset and preset_queries[chosen_preset]) else chat_prompt
 
     if active_query and pdf_pending:
@@ -1377,7 +1394,7 @@ with tab_ai:
         active_query=None
         strict_pages=[]
     if active_query and strict_pages and not (search_docs or current_focus.get("pages")):
-        st.warning("לבדיקת עמודים יש לבחור PDF. "+pdf_hint)
+        st.warning("לא נשלחו עמודים. "+pdf_hint)
         active_query=None
     if active_query and conflict:
         active_query=None
