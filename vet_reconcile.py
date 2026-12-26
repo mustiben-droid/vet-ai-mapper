@@ -142,8 +142,20 @@ def append(sh, name, headers, rows):
     except gspread.WorksheetNotFound:
         ws=sh.add_worksheet(title=name,rows=max(200,len(rows)+1),cols=len(headers))
         ws.append_row(headers,value_input_option='RAW')
-    if ws.row_values(1)!=headers:
+    fields=[v.strip() for v in ws.row_values(1)]
+    if name==QUEUE and not fields and not ws.get_all_values():
+        ws.append_row(headers,value_input_option='RAW')
+        fields=headers
+    if name==QUEUE and fields!=headers and len(ws.get_all_values())==1 and 'כותרת' in fields:
+        extra=[h for h in headers if h not in fields]
+        if extra:
+            if ws.col_count<len(fields)+len(extra):
+                ws.add_cols(len(fields)+len(extra)-ws.col_count)
+            ws.update(values=[extra],range_name=gspread.utils.rowcol_to_a1(1,len(fields)+1),raw=True)
+            fields=[v.strip() for v in ws.row_values(1)]
+    if not set(headers)<=set(fields) or len(set(fields))!=len(fields):
         raise ValueError(name)
+    rows=[[dict(zip(headers,row)).get(h,'') for h in fields] for row in rows]
     ws.append_rows(rows,value_input_option='RAW')
 
 
@@ -252,7 +264,11 @@ def render(gc, sid, client, bridge, columns, clear_queue):
                     state.bridge_sync_report=updated
                 state.bridge_sync_saved=True
                 st.rerun()
-            except Exception:
+            except Exception as exc:
+                import traceback
+                location=traceback.extract_tb(exc.__traceback__)
+                detail=' '.join(str(f.lineno) for f in location if f.filename.endswith('vet_reconcile.py'))
+                st.warning(f'{type(exc).__name__} {detail}')
                 clear_queue()
                 state.pop('bridge_sync_report',None)
                 st.error('השמירה לא אומתה במלואה. ייתכן שחלק מהשורות נשמרו. בצע בדיקה חוזרת לפני ניסיון נוסף.')
