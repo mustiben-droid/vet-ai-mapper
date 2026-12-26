@@ -23,6 +23,8 @@ from googleapiclient.discovery import build
 from pypdf import PdfReader
 
 import research_bridge
+import hmac
+import vet_reconcile
 from zotero_sync import (
     DEFAULT_ZOTERO_COLLECTION,
     fetch_zotero_items,
@@ -1017,11 +1019,13 @@ with tab_discover:
 
         if load_zot_btn:
             with st.spinner("שולף פריטים וקובצי PDF מצורפים מאוסף Zotero..."):
-                items = fetch_zotero_items(zot_client, col_options[chosen_col_name], limit=50)
+                items = fetch_zotero_items(zot_client, col_options[chosen_col_name], limit=None)
                 st.session_state["zotero_items"] = items
                 if not items:
                     st.warning("לא נמצאו פריטים באוסף שנבחר (אם החיבור הצליח, ודא שלמפתח ה-API יש הרשאת Allow library access).")
 
+        if st.session_state.get("zotero_items"):
+            st.caption(f"נטענו {len(st.session_state.zotero_items)} פריטים. לבדיקת כל הרשומות כולל מסמכי PDF עצמאיים פתח את ChatGPT Research Bridge.")
         for z_idx, z_item in enumerate(st.session_state.get("zotero_items", [])):
             has_pdf = bool(z_item.get("attachment_key"))
             badge = f"📎 **PDF מלא זמין** (`{z_item['pdf_filename']}`)" if has_pdf else "📝 תקציר בלבד (ללא PDF מצורף)"
@@ -1168,5 +1172,12 @@ with tab_bridge:
             zot_client, DEFAULT_ZOTERO_COLLECTION,
             generate=generate_tag_suggestions if gemini_client is not None else None,
         )
+        bridge_secret = str(st.secrets.get("BRIDGE_PASSWORD", ""))
+        if (zot_client and bridge_secret.strip() and "bridge_catalog" in st.session_state
+                and hmac.compare_digest(str(st.session_state.get("bridge_password", "")).encode(),
+                                        bridge_secret.encode())):
+            vet_reconcile.render(gc, get_secret("MASTER_FILE_ID", "SHEET_ID"), zot_client,
+                                 research_bridge, STAGING_COLUMNS, load_staging_queue.clear)
     else:
         st.warning("גרסת הגשר הקודמת עדיין פעילה. להפעלת הדוח יש להפעיל מחדש את האפליקציה ב־Streamlit Cloud.")
+
