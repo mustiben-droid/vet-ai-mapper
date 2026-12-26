@@ -109,13 +109,18 @@ def read_sheet(sh, name, headers):
         ws=sh.worksheet(name)
     except gspread.WorksheetNotFound:
         return []
-    if ws.row_values(1)!=headers:
+    values=ws.get_all_values()
+    if not values:
+        return []
+    fields=[h.strip() for h in values[0]]
+    if len(values)>1 and not set(headers)<=set(fields):
         raise ValueError(name)
-    return ws.get_all_records(numericise_ignore=['all'])
+    return [dict(zip(fields,line)) for line in values[1:] if any(line)]
 
 
 def scan(sh, client, bridge, columns):
-    master=sh.sheet1.get_all_records(numericise_ignore=['all'])
+    data=sh.sheet1.get_all_values()
+    master=[dict(zip(data[0],line)) for line in data[1:] if any(line)]
     ids=[str(r['ID']) for r in master]
     if not master or len(ids)!=len(set(ids)) or not all(x.isdigit() for x in ids):
         raise ValueError('master')
@@ -163,8 +168,11 @@ def render(gc, sid, client, bridge, columns, clear_queue):
             state.pop('bridge_sync_report',None)
             try:
                 state.bridge_sync_report=scan(gc.open_by_key(sid),client,bridge,columns)
-            except Exception:
-                st.error('הבדיקה לא הושלמה. בדוק הרשאות, כותרות עמודות ומזהי ID ייחודיים בגיליון.')
+            except Exception as exc:
+                import traceback
+                location=traceback.extract_tb(exc.__traceback__)
+                detail=' '.join(str(f.lineno) for f in location if f.filename.endswith('vet_reconcile.py'))
+                st.error(f'הבדיקה לא הושלמה. קוד תקלה {type(exc).__name__} {detail}')
         report=state.get('bridge_sync_report')
         if not report:
             return
