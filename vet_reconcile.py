@@ -41,7 +41,7 @@ def compare(master, catalog, links, queue):
     def tokens(t, d):
         return {x for x in (norm(t), doi(d)) if x}
     for k, item in catalog.items():
-        for token in tokens(item.get('title',''),item.get('DOI','')):
+        for token in tokens(re.sub(r' \(\d+\)(?=\.pdf$)', '', item.get('title',''),flags=re.I),item.get('DOI','')):
             index[token].add(k)
     def group(keys):
         return set().union(*(index[x] for x in keys))
@@ -97,7 +97,7 @@ def compare(master, catalog, links, queue):
             candidates[k]=item
         inventory.append({'מזהה':k,'מצב':state,'כותרת':title,'DOI':d,
                           'ID בגיליון':', '.join(e['ID'] for e in owners[k]),
-                          'חשד לכפילות עם':', '.join(sorted(group(tokens(title,d))-{k})),
+                          'חשד לכפילות עם':', '.join(sorted(group(tokens(re.sub(' [(][0-9]+[)](?=[.]pdf$)', '', title,flags=re.I),d))-{k})),
                           'אוספים':', '.join(item.get('collection_names',[])),
                           'תגיות':', '.join(item.get('tags',[]))})
     return output, inventory, pairs, candidates
@@ -155,6 +155,25 @@ def stage(k,x):
             'Zotero','ממתין לקריאה','Zotero:'+k]
 
 
+def batch(raw,missing,candidates,excluded):
+    additions={}
+    occupied=set(excluded)
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        rid,key=line.split()
+        if rid not in missing or key not in candidates or key in occupied or rid in additions:
+            raise ValueError()
+        entry=missing[rid]
+        item=candidates[key]
+        d=doi(item.get('DOI'))
+        if d and entry['DOI'] and d!=entry['DOI']:
+            raise ValueError()
+        occupied.add(key)
+        additions[rid]=[rid,key,entry['כותרת'],item['title'],entry['DOI'],'ידני',date.today().isoformat()]
+    return additions
+
+
 def render(gc, sid, client, bridge, columns, clear_queue):
     import streamlit as st
     import pandas as pd
@@ -176,6 +195,8 @@ def render(gc, sid, client, bridge, columns, clear_queue):
         report=state.get('bridge_sync_report')
         if not report:
             return
+        if state.pop('bridge_sync_saved',False):
+            st.success('השמירה אומתה בקריאה חוזרת.')
         master,inventory,pairs,candidates=report
         for name,table in [('גיליון',master),('Zotero',inventory)]:
             frame=pd.DataFrame(table)
@@ -199,6 +220,18 @@ def render(gc, sid, client, bridge, columns, clear_queue):
                 pairs=dict(pairs)
                 pairs[manual]=[manual,target,entry['כותרת'],candidates[target]['title'],entry['DOI'],'ידני',date.today().isoformat()]
                 ids=[*ids,manual]
+        raw=st.text_area('קישור מרובה לאחר בדיקה. בכל שורה ID ורווח ואז מזהה Zotero',
+                         key='bridge_sync_batch_'+str(len(missing)))
+        if raw.strip():
+            try:
+                extra=batch(raw,{i:m for i,m in missing.items() if i not in ids},candidates,
+                            keys+[pairs[i][1] for i in ids])
+            except ValueError:
+                st.warning('יש לבדוק את המזהים. ייתכן קישור קיים, כפילות או סתירה ב־DOI.')
+                return
+            st.dataframe(pd.DataFrame(list(extra.values()),columns=HEAD),hide_index=True)
+            pairs={**pairs,**extra}
+            ids=[*ids,*extra]
         if (ids or keys) and st.button(f'שמור {len(ids)} התאמות והוסף {len(keys)} לתור'):
             try:
                 with LOCK:
@@ -217,7 +250,8 @@ def render(gc, sid, client, bridge, columns, clear_queue):
                     if not all(any(str(r['ID'])==i and r['zotero_key']==pairs[i][1] for r in saved) for i in ids) or not all(any(r['הערה']=='Zotero:'+k for r in queued) for k in keys):
                         raise ValueError('verify')
                     state.bridge_sync_report=updated
-                st.success('השמירה אומתה בקריאה חוזרת. רענן את הבדיקה להצגת המצב החדש.')
+                state.bridge_sync_saved=True
+                st.rerun()
             except Exception:
                 clear_queue()
                 state.pop('bridge_sync_report',None)
