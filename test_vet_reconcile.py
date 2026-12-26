@@ -33,3 +33,14 @@ class ReconcileTests(TestCase):
     def test_many(self):
         a,b,c,d=self.run_check(catalog={str(i):{'title':str(i)} for i in range(110)})
         self.assertEqual(len(d),110)
+    def test_batch(self):
+        from vet_reconcile import batch
+        m={'1':{'כותרת':'Example','DOI':''}}
+        z={'X':self.z}
+        self.assertEqual(batch('1 X',m,z,[])['1'][1],'X')
+        for invalid in ['1 X\n1 X','1 Y','1 X X','2 X']:
+            with self.assertRaises(ValueError):
+                batch(invalid,m,z,[])
+    def test_copies(self):
+        a,b,c,d=self.run_check(catalog={'A':{'title':'test.pdf'},'B':{'title':'test (1).pdf'}})
+        self.assertEqual([x['מצב'] for x in b],[DUP,DUP])
