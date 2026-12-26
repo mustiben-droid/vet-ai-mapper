@@ -324,6 +324,28 @@ def build_local_index(client, bridge, progress):
     return list(docs.values()),failed
 
 
+def pdf_matches(query, docs, rows):
+    norm = vet_reconcile.norm
+    q = norm(query)
+    if not q:
+        return []
+    key = re.fullmatch(r'(?:zotero )?([a-z0-9]{8})', q)
+    if key:
+        direct = [d['file'] for d in docs if key[1].upper() in (d['file'],d['key'])]
+        if direct:
+            return direct
+    aliases = [(identities(r.get('כותרת',''),r.get('DOI','')), norm(r.get('כותרת',''))) for r in rows]
+    exact, partial = [], []
+    for d in docs:
+        names = [norm(d['title']), norm(d['meta'])] + [norm(x) for x in d['ids']]
+        names += [title for ids,title in aliases if d['ids'] & ids]
+        if q in names:
+            exact.append(d['file'])
+        elif any(q in name for name in names):
+            partial.append(d['file'])
+    return exact or partial
+
+
 def requested_pages(query):
     # Unqualified references are printed numbers. PDF must be explicit.
     query = re.sub('[־–—]', '-', query.lower())
@@ -1072,6 +1094,7 @@ with tab_ai:
         "פועל לפי הנחיות המומחה ב-expert_persona.md. ניתן לטעון מאמר ספציפי מ-Zotero לשיחת עומק לפני הזנה לאקסל, או לחקור את המאגר הקיים."
     )
 
+    pdf_pending = False
     search_docs = []
     secret = str(st.secrets.get("BRIDGE_PASSWORD",""))
     unlocked = bool(zot_client and secret.strip() and hmac.compare_digest(
@@ -1100,11 +1123,29 @@ with tab_ai:
                 pdf_hint = "לא חולץ טקסט. בדוק הרשאות קריאה של קובצי Zotero ורענן את האינדקס."
                 if docs:
                     labels = {d["file"]:f"{d['file']} · {d['meta'] or d['title']} · {len(d['pages'])}/{d['total']} עמודים עם טקסט" for d in docs}
-                    selected_pdf=st.selectbox("בחירת PDF מהאינדקס לפי שם או מזהה Zotero",[""]+list(labels),
-                        format_func=lambda k:labels.get(k,"כל אוסף הדוקטורט"),key="bridge_pdf_choice")
-                    pdf_hint="סמן את אישור שליחת קטעי PDF ל־Gemini בחלק העליון של לשונית הסוכן."
-                    if st.checkbox("אני מאשר לשלוח ל־Gemini קטעי PDF רלוונטיים מהבחירה בשיחה זו",key="bridge_pdf_consent"):
-                        search_docs=[d for d in docs if not selected_pdf or d["file"]==selected_pdf]
+                    def reset_pdf_choice():
+                        st.session_state.pop("bridge_pdf_choice",None)
+                        st.session_state.pop("bridge_pdf_consent",None)
+                    lookup=st.text_input("הדבק מזהה Zotero או הקלד שם מאמר מלא או חלקי",
+                        placeholder="QA667BKI או Developing Vocational Education",
+                        key="bridge_pdf_lookup",on_change=reset_pdf_choice,
+                        help="לחץ Enter לחיפוש. מחק את הטקסט ולחץ Enter כדי לחזור לרשימה המלאה.").strip()
+                    matches=pdf_matches(lookup,docs,df_db.to_dict("records")) if lookup else list(labels)
+                    if lookup and len(matches)==1:
+                        selected_pdf=matches[0]
+                        st.success("נבחר קובץ • "+labels[selected_pdf])
+                    elif matches:
+                        prompt="בחר אחת מההתאמות" if lookup else "כל אוסף הדוקטורט"
+                        selected_pdf=st.selectbox("בחירת PDF מהאינדקס",[""]+matches,
+                            format_func=lambda k:labels.get(k,prompt),key="bridge_pdf_choice")
+                    pdf_pending=bool(lookup and not selected_pdf)
+                    if pdf_pending:
+                        pdf_hint="בחר קובץ מבין ההתאמות." if matches else "לא נמצא PDF באינדקס. נסה חלק מהכותרת או מזהה אחר, או נקה את החיפוש."
+                        st.warning(pdf_hint)
+                    else:
+                        pdf_hint="סמן את אישור שליחת קטעי PDF ל־Gemini בחלק העליון של לשונית הסוכן."
+                        if st.checkbox("אני מאשר לשלוח ל־Gemini קטעי PDF רלוונטיים מהבחירה בשיחה זו",key="bridge_pdf_consent"):
+                            search_docs=[d for d in docs if not selected_pdf or d["file"]==selected_pdf]
     # --- בלוק טעינת מאמר ממוקד מ-Zotero לפני הכנסה לאקסל ---
     with st.expander("📖 התייעצות על מאמר ספציפי מ-Zotero (לפני הכנסה לאקסל)", expanded=True):
         if not zot_client:
@@ -1261,6 +1302,9 @@ with tab_ai:
     chat_prompt = st.chat_input("שאל את התחקירן המומחה על המאמר הטעון מ-Zotero או על המאגר...")
     active_query = preset_queries[chosen_preset] if (run_preset and preset_queries[chosen_preset]) else chat_prompt
 
+    if active_query and pdf_pending:
+        st.warning("השאלה לא נשלחה. "+pdf_hint)
+        active_query=None
     needs_pages = bool(active_query and re.search(r"ציטוט|צטט|מספרי עמוד|quote|verbatim|page numbers",active_query,re.I))
     try:
         strict_pages = requested_pages(active_query or "")
