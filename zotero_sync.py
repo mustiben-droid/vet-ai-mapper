@@ -54,8 +54,13 @@ def fetch_zotero_items(
     try:
         if collection_key:
             if include_subcollections:
-                sub_cols = _zot.all_collections(collection_key)
-                target_keys = list({collection_key} | {c["key"] for c in sub_cols})
+                folders = _zot.everything(_zot.collections())
+                target_keys = {collection_key}
+                while True:
+                    more = {c["key"] for c in folders if c["data"].get("parentCollection") in target_keys} - target_keys
+                    if not more:
+                        break
+                    target_keys.update(more)
             else:
                 target_keys = [collection_key]
 
@@ -81,18 +86,22 @@ def fetch_zotero_items(
                 or filename.lower().endswith(".pdf")
             )
             parent_key = data.get("parentItem")
+            if is_pdf and not parent_key and collection_key:
+                parent_key = it["key"]
             if is_pdf and parent_key:
                 pdf_attachments[parent_key] = {
-                    "attachment_key": data.get("key", ""),
+                    "attachment_key": it["key"],
                     "pdf_filename": filename if filename.lower().endswith(".pdf") else f"{parent_key}.pdf",
                 }
 
     parsed = []
     for it in raw_items:
         data = it.get("data", {})
-        if data.get("itemType") in ("attachment", "note", "annotation"):
+        item_key = it.get("key") or data.get("key", "")
+        if data.get("itemType") in ("note", "annotation") or (
+            data.get("itemType") == "attachment" and (data.get("parentItem") or item_key not in pdf_attachments)
+        ):
             continue
-        item_key = data.get("key", "")
         creators = data.get("creators", [])
         authors = [
             f"{c.get('firstName', '')} {c.get('lastName', '')}".strip() or c.get("name", "")
@@ -158,3 +167,4 @@ def upload_pdf_to_drive(drive_service, uploaded_file, folder_id: str) -> str:
     )
     uploaded_file.seek(0)
     return created.get("webViewLink", "")
+
