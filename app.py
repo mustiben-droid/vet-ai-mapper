@@ -251,6 +251,26 @@ def append_to_staging(_gc, item_dict: dict):
     load_staging_queue.clear()
 
 
+@st.cache_resource(max_entries=2,ttl=86400)
+def pdf_memory(client_id, root, scope_token):
+    from threading import Lock
+    return {"lock":Lock(), "files":{}, "snapshot":None}
+
+
+def library_revision(uid, token, root):
+    if not uid.isdigit() or not token:
+        return None
+    try:
+        response=requests.get(f"https://api.zotero.org/users/{uid}/collections/{root}/items",
+            params={"format":"versions","limit":1},headers={"Zotero-API-Key":token,"Zotero-API-Version":"3"},
+            timeout=6,allow_redirects=False)
+        if response.status_code==200:
+            return int(response.headers["Last-Modified-Version"])
+    except (requests.RequestException,KeyError,ValueError):
+        pass
+    return None
+
+
 def research_pages(stream):
     stream.seek(0)
     reader = PdfReader(stream)
@@ -302,7 +322,8 @@ def document(key, file_key, item, stream):
     return dict(key=key,file=file_key,title=title,meta=meta,ids=ids,pages=pages,total=total)
 
 
-def build_local_index(client, bridge, progress):
+def build_local_index(client, bridge, progress, memory, force=False):
+    fresh, reused = {}, 0
     from bridge_repair import stored
     _, folders = bridge.paths(client)
     catalog = bridge.catalog(client,folders,[bridge.ROOT],True)
@@ -316,12 +337,22 @@ def build_local_index(client, bridge, progress):
                 if fk in docs or not stored(child['data']):
                     continue
                 try:
-                    docs[fk] = document(key,fk,item,io.BytesIO(client.file(fk)))
+                    data=child["data"]
+                    version=data.get("version") or child.get("version")
+                    signature=(version,data.get("md5"),data.get("mtime"),key,item.get("title"),item.get("DOI"))
+                    previous=memory["files"].get(fk)
+                    if not force and version and previous and previous[0]==signature:
+                        docs[fk]=previous[1]
+                        reused+=1
+                    else:
+                        docs[fk]=document(key,fk,item,io.BytesIO(client.file(fk)))
+                    fresh[fk]=(signature,docs[fk])
                 except Exception:
                     failed.append(fk)
         except Exception:
             failed.append(key)
-    return list(docs.values()),failed
+    memory["files"]=fresh
+    return list(docs.values()),failed,reused
 
 
 def pdf_matches(query, docs, rows):
@@ -1105,16 +1136,49 @@ with tab_ai:
         if not unlocked:
             st.info("יש להזין את סיסמת המחקר בלשונית ChatGPT Research Bridge ולחזור לכאן.")
         else:
-            st.caption("האינדקס זמני לשיחה זו. החיפוש כולל את כל אוסף הדוקטורט ותתי־האוספים גם מחוץ לסינון הגיליון. אין שינוי בזוטרו. יש לרענן אחרי שינוי באוסף.")
-            pdf_hint = "לחץ על בנה או רענן אינדקס PDF בחלק העליון של לשונית הסוכן."
-            if st.button("בנה או רענן אינדקס PDF"):
-                st.session_state.pop("bridge_pdf_consent",None)
-                st.session_state.pop("bridge_pdf_choice",None)
-                st.session_state.pop("bridge_doctoral_index",None)
+            st.caption("האינדקס נשמר בזיכרון השרת עד יממה או עד הפעלה מחדש. החיפוש כולל את כל אוסף הדוקטורט ותתי־האוספים, גם מחוץ לסינון הגיליון. אין שינוי בזוטרו.")
+            uid=str(st.secrets.get("ZOTERO_USER_ID") or st.secrets.get("ZOTERO_LIBRARY_ID","")).strip()
+            token=str(st.secrets.get("ZOTERO_API_KEY","")).strip()
+            import hashlib
+            scope_token=hashlib.sha256(json.dumps([uid,token,secret]).encode()).hexdigest()
+            memory=pdf_memory(id(zot_client),research_bridge.ROOT,scope_token)
+            def revision():
+                return library_revision(uid,token,research_bridge.ROOT)
+            pdf_hint = "לחץ על בנה או עדכן אינדקס PDF בחלק העליון של לשונית הסוכן."
+            if st.session_state.get("bridge_index_scope") != scope_token:
+                for name in ("bridge_doctoral_index","bridge_restore_checked","bridge_index_notice","bridge_pdf_consent","bridge_pdf_choice"):
+                    st.session_state.pop(name,None)
+                st.session_state.bridge_index_scope=scope_token
+            snapshot=memory["snapshot"]
+            if "bridge_doctoral_index" not in st.session_state and snapshot and not st.session_state.get("bridge_restore_checked"):
+                st.session_state.bridge_restore_checked=True
+                if snapshot[0] is not None and revision()==snapshot[0]:
+                    st.session_state.bridge_doctoral_index=snapshot[1]
+                    st.session_state.bridge_index_notice="האינדקס שוחזר מהזיכרון ללא הורדת קבצים."
+                else:
+                    st.info("נדרש עדכון. קבצים בעלי גרסה זהה ייקראו מהזיכרון.")
+            force=st.checkbox("הורד וחלץ מחדש גם קבצים שלא השתנו",value=False,key="bridge_force_pdf")
+            if st.button("בנה או עדכן אינדקס PDF"):
+                for name in ("bridge_pdf_consent","bridge_pdf_choice","bridge_doctoral_index","bridge_index_notice"):
+                    st.session_state.pop(name,None)
                 try:
-                    st.session_state.bridge_doctoral_index = build_local_index(zot_client,research_bridge,st.progress(0))
+                    with memory["lock"]:
+                        before=revision()
+                        memory["snapshot"]=None
+                        docs,failed,reused=build_local_index(zot_client,research_bridge,st.progress(0),memory,force)
+                        after=revision()
+                        if before is not None and after is not None and before!=after:
+                            st.warning("הספרייה השתנתה במהלך העדכון. לחץ שוב על עדכון כדי לאמת את האוסף.")
+                        else:
+                            result=(docs,failed)
+                            st.session_state.bridge_doctoral_index=result
+                            if before is not None and before==after and docs:
+                                memory["snapshot"]=(after,result)
+                            st.session_state.bridge_index_notice=f"נעשה שימוש חוזר ב־{reused} קבצים. חולץ טקסט מחדש מ־{len(docs)-reused} קבצים."
                 except Exception:
-                    st.error("בניית האינדקס נכשלה. בדוק את החיבור ל-Zotero.")
+                    st.error("עדכון האינדקס נכשל. בדוק את החיבור ל-Zotero.")
+            if st.session_state.get("bridge_index_notice"):
+                st.caption(st.session_state.bridge_index_notice)
             if "bridge_doctoral_index" in st.session_state:
                 docs,failed = st.session_state.bridge_doctoral_index
                 st.write(f"נמצא טקסט ב־{len(docs)} קבצים. לא נבדקו בהצלחה {len(failed)} קבצים או רשומות.")
