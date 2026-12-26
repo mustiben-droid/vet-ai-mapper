@@ -26,7 +26,7 @@ def filters(df,gc,sid):
         return df
     try:
         index={r['מזהה']:r for r in read_sheet(gc.open_by_key(sid),SHEET,FIELDS)}
-        ids={k[1:] for k,r in index.items() if k.startswith('M:') and matches(r,c,t)}
+        ids={k[2:] for k,r in index.items() if k.startswith('M:') and matches(r,c,t)}
         return df[df['ID'].astype(str).str.replace(r'\.0$','',regex=True).isin(ids)]
     except Exception:
         st.warning('מסנן הסקירה אינו זמין')
