@@ -852,8 +852,21 @@ with tab_ai:
                         )
                         st.rerun()
             else:
+                try:
+                    review_rows = section_tags.read_sheet(gc.open_by_key(get_secret("MASTER_FILE_ID", "SHEET_ID")), section_tags.SHEET, section_tags.FIELDS)
+                    review_idx = {r["מזהה"][2:]:r for r in review_rows if r["מזהה"].startswith("Z:")}
+                    actual = {it["zotero_key"]:set(it["תגיות"]) for it in zot_items_cache}
+                    verified = sum(all("VET · "+v in actual.get(k,set()) for h in ("מדינות","סעיפים") for v in r[h].split(section_tags.SEP)) for k,r in review_idx.items())
+                    st.caption(f"אימות תגיות מול האינדקס בעת הטעינה • {verified} מתוך {len(review_idx)} • נטענו {len(actual)} מ־Zotero")
+                    zc=st.multiselect("מדינות לסינון מאמרי Zotero",list(section_tags.C.values()))
+                    zt=st.multiselect("סעיפים לסינון מאמרי Zotero",list(section_tags.T.values()))
+                    if zc or zt:
+                        zot_items_cache=[it for it in zot_items_cache if it["zotero_key"] in review_idx and section_tags.matches(review_idx[it["zotero_key"]],zc,zt)]
+                        st.caption(f"בחיתוך Zotero נמצאו {len(zot_items_cache)} רשומות")
+                except Exception:
+                    st.warning("בדיקת תגיות הסקירה אינה זמינה כרגע")
                 zot_map = {
-                    f"{'📎' if it.get('attachment_key') else '📝'} {it['כותרת']} ({it['שנה']})": it
+                    f"{'📎' if it.get('attachment_key') else '📝'} {it['כותרת']} ({it['שנה']}) · {it['zotero_key']}": it
                     for it in zot_items_cache
                 }
                 c_zf1, c_zf2 = st.columns([3.5, 1.5])
@@ -867,7 +880,7 @@ with tab_ai:
                     st.write("")
                     st.write("")
                     if st.button("📥 טען מאמר לשיחה", type="primary", use_container_width=True, key="ai_focus_zot_btn"):
-                        selected_it = zot_map[chosen_zot_label]
+                        selected_it = zot_map.get(chosen_zot_label,{})
                         with st.spinner("שולף את מלוא תוכן המאמר מ-Zotero..."):
                             try:
                                 if selected_it.get("attachment_key"):
