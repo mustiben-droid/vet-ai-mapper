@@ -866,7 +866,7 @@ with tab_ai:
                 except Exception:
                     st.warning("בדיקת תגיות הסקירה אינה זמינה כרגע")
                 zot_map = {
-                    f"{'📎' if it.get('attachment_key') else '📝'} {it['כותרת']} ({it['שנה']}) · {it['zotero_key']}": it
+                    f"{'📎' if it.get('attachment_key') else '📝'} {it['כותרת']} ({it['שנה']})": it
                     for it in zot_items_cache
                 }
                 c_zf1, c_zf2 = st.columns([3.5, 1.5])
@@ -879,8 +879,8 @@ with tab_ai:
                 with c_zf2:
                     st.write("")
                     st.write("")
-                    if st.button("📥 טען מאמר לשיחה", type="primary", use_container_width=True, key="ai_focus_zot_btn"):
-                        selected_it = zot_map.get(chosen_zot_label,{})
+                    if st.button("📥 טען מאמר לשיחה", type="primary", use_container_width=True, disabled=not chosen_zot_label, key="ai_focus_zot_btn"):
+                        selected_it = zot_map[chosen_zot_label]
                         with st.spinner("שולף את מלוא תוכן המאמר מ-Zotero..."):
                             try:
                                 if selected_it.get("attachment_key"):
