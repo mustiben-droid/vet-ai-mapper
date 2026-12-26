@@ -48,15 +48,24 @@ def repair(api, uid, token, selected):
 
 import io
 import tempfile
+from datetime import datetime,timezone
 import hashlib
 from pathlib import Path
+import re
+from urllib.parse import quote,unquote
 from threading import Lock
 from urllib.parse import urljoin
 from pypdf import PdfReader
 from bridge_audit import PUBLIC
 from pyzotero import zotero
 
-SITES = PUBLIC | {'www.isb.bayern.de','wm.baden-wuerttemberg.de','www.mboraad.nl',
+SITES = PUBLIC | {
+    'doi.org','dx.doi.org','www.sciencedirect.com','sciencedirect.com',
+    'linkinghub.elsevier.com','www.tandfonline.com','cad-journal.net','www.cad-journal.net',
+    'account.ubiquityproceedings.com','ubiquityproceedings.com',
+    'www.ubiquitypress.com','publications.europa.eu',
+    'researchportal.tuni.fi','riunet.upv.es','repository.tudelft.nl','pure.tudelft.nl',
+    'arxiv.org','www.research-collection.ethz.ch','www.isb.bayern.de','wm.baden-wuerttemberg.de','www.mboraad.nl',
                   'edu-tech.education.gov.il','publications.jrc.ec.europa.eu'}
 LOCK = Lock()
 GREEN='🟢 PDF קריא'
@@ -68,7 +77,35 @@ GRAY='⚪ לא ניתן לאמת'
 LIMIT=25_000_000
 
 
-def inspect_pdf(raw):
+def doi_of(r):
+    for value in (r.get('DOI'),r.get('url')):
+        m=re.search(r'10\.\d{4,9}/[^?#\s]+',unquote(value or ''),re.I)
+        if m:
+            return m[0].lower()
+    return ''
+
+
+def open_urls(doi,email):
+    if not doi or not email:
+        return []
+    response=httpx.get('https://api.unpaywall.org/v2/'+quote(doi,safe='/'),
+                       params={'email':email},timeout=12,follow_redirects=False)
+    if response.status_code==404:
+        return []
+    meta=response.raise_for_status().json()
+    if not meta.get('is_oa') or str(meta.get('doi','')).lower()!=doi:
+        return []
+    locations=[meta.get('best_oa_location')]+(meta.get('oa_locations') or [])
+    return list(dict.fromkeys(x['url_for_pdf'] for x in locations if x and x.get('url_for_pdf')))[:4]
+
+
+def has_image(page):
+    resources=page['/Resources'] if '/Resources' in page else {}
+    objects=resources['/XObject'] if '/XObject' in resources else {}
+    return any(obj.get_object().get('/Subtype')=='/Image' for obj in objects.values())
+
+
+def inspect_pdf(raw,details=None):
     if not raw.startswith(b'%PDF-'):
         raise ValueError('format')
     reader=PdfReader(io.BytesIO(raw),strict=False)
@@ -76,10 +113,21 @@ def inspect_pdf(raw):
     if not count:
         raise ValueError('empty')
     good=errors=0
-    for page in reader.pages:
+    for n,page in enumerate(reader.pages,1):
         try:
             text=page.extract_text() or ''
-            good+=int(sum(c.isalnum() for c in text)>=15)
+            if sum(c.isalnum() for c in text)>=15:
+                good+=1
+            elif details is not None:
+                if text.strip():
+                    label='מעט טקסט'
+                elif page.get('/Contents') is None:
+                    label='ללא תוכן בדף'
+                elif has_image(page):
+                    label='תמונה ללא טקסט, לבדוק OCR'
+                else:
+                    label='ללא טקסט מזוהה'
+                details.append(f'{n} ({label})')
         except Exception:
             errors+=1
     return good,count,errors
@@ -119,7 +167,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def scan_one(client,k,r):
+def scan_one(client,k,r,email=""):
     out={'מזהה':k,'כותרת':r.get('title',''),'מצב':GRAY,'פירוט':'','קישור':r.get('url','')}
     try:
         standalone=r.get('itemType')=='attachment'
@@ -129,10 +177,11 @@ def scan_one(client,k,r):
             details=[]
             for x in files:
                 try:
-                    good,total,err=inspect_pdf(client.file(x['key']))
+                    gaps=[]
+                    good,total,err=inspect_pdf(client.file(x['key']),gaps)
                     msg=f'{good}/{total} עמ׳ עם טקסט'
-                    if not good:
-                        msg+=' • ייתכן שנדרש OCR'
+                    if gaps:
+                        msg+=' • '+', '.join(gaps[:12])
                     if err:
                         msg+=f' • שגיאות חילוץ {err}'
                     if good==total:
@@ -151,10 +200,22 @@ def scan_one(client,k,r):
         urls=[r.get('url','')]+[x['data'].get('url','') for x in children
             if x['data'].get('linkMode')=='linked_url']
         urls=list(dict.fromkeys(filter(None,urls)))
+        oa=[]
+        lookup_failed=False
+        doi=doi_of(r)
+        if email and doi:
+            try:
+                oa=open_urls(doi,email)
+            except Exception:
+                lookup_failed=True
+            urls=list(dict.fromkeys(oa+urls))
+        if not urls and lookup_failed:
+            out['פירוט']='בדיקת Unpaywall לא הושלמה'
+            return out,None
         if not urls:
             out.update(מצב=RED,פירוט='אין קובץ או כתובת')
             return out,None
-        errors=[]
+        errors=['בדיקת Unpaywall לא הושלמה'] if lookup_failed else []
         web=''
         for url in urls:
             try:
@@ -167,7 +228,9 @@ def scan_one(client,k,r):
                 if not good:
                     out['פירוט']+=' • ייתכן שנדרש OCR'
                 if not standalone and not any(x['data'].get('itemType')=='attachment' and x['data'].get('linkMode')!='linked_url' and x['data'].get('url')==url and not x['data'].get('contentType') for x in children):
-                    return out,(url,digest(raw),r.get('title',''))
+                    if url in oa:
+                        out['פירוט']+=' • Unpaywall'
+                    return out,(url,digest(raw),r.get('title',''),doi if url in oa else '')
                 out['פירוט']+=' • נדרשת בדיקה ידנית של הצירוף'
                 return out,None
             except PermissionError:
@@ -189,7 +252,7 @@ def scan_one(client,k,r):
 
 
 def complete_one(client,k,candidate,allowed):
-    url,sha,title=candidate
+    url,sha,title,oa_doi=candidate
     raw,_=public(url)
     if not raw or digest(raw)!=sha:
         return 'דילוג • תוכן המקור השתנה'
@@ -202,7 +265,7 @@ def complete_one(client,k,candidate,allowed):
         if any(stored(x['data']) for x in current):
             return 'דילוג • כבר קיים PDF'
         links=[d.get('url')]+[x['data'].get('url') for x in current if x['data'].get('linkMode')=='linked_url']
-        if url not in links:
+        if (oa_doi and doi_of(d)!=oa_doi) or (not oa_doi and url not in links):
             return 'דילוג • הקישור השתנה'
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/(k+'.pdf')
@@ -222,6 +285,16 @@ def render_repair(client, paths, catalog):
     with st.expander('בדיקת תקינות מקורות והשלמת PDF'):
         st.caption('אוסף הדוקטורט ותתי־האוספים בלבד. הסריקה קוראת קבצים מ־Zotero ופונה לקישורים ציבוריים באתרים מאושרים בלבד. אין שליחה למודל. עד 25 MB לקובץ חיצוני.')
         st.caption('ירוק דורש לפחות 15 אותיות או ספרות בכל עמוד של קובץ אחד. כתום עשוי לכלול עמוד ריק או סרוק. אפור מציין מגבלת גישה או בדיקה. הבדיקה אינה מבצעת OCR.')
+        lookup=st.checkbox('חפש גם PDF בגישה פתוחה באמצעות Unpaywall',key='bridge_use_oa')
+        email=''
+        if lookup:
+            st.caption('לשירות החיצוני יישלחו כתובת הדוא״ל ומזהי DOI של רשומות ללא PDF שמור. קבצים יורדו רק מאתרים מאושרים.')
+            email=str(st.secrets.get('UNPAYWALL_EMAIL','')).strip()
+            if not email:
+                email=st.text_input('דוא״ל לחיפוש ב־Unpaywall',key='bridge_oa_email',type='password').strip()
+            if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email):
+                st.info('יש להזין כתובת תקינה או לבטל את החיפוש הנוסף.')
+                return
         if st.button('סרוק את כל מקורות הדוקטורט',key='bridge_pdf_scan'):
             for field in ('bridge_health','bridge_missing_keys','bridge_health_filter','bridge_completed'):
                 state.pop(field,None)
@@ -235,10 +308,11 @@ def render_repair(client, paths, catalog):
                 report={}
                 candidates={}
                 for i,(k,r) in enumerate(rows.items(),1):
-                    report[k],candidate=scan_one(client,k,r)
+                    report[k],candidate=scan_one(client,k,r,email)
                     if candidate:
                         candidates[k]=candidate
                     bar.progress(i/len(rows),text=f'נבדקו {i} מתוך {len(rows)}')
+                state.bridge_health_at=datetime.now(timezone.utc).isoformat()
                 state.bridge_health=(report,candidates)
             except Exception:
                 st.error('טעינת אוסף הדוקטורט נכשלה. בדוק את החיבור ל־Zotero.')
@@ -262,6 +336,8 @@ def render_repair(client, paths, catalog):
         st.caption('רק PDF ישיר שנבדק ניתן לצירוף. הפעולה מוסיפה קובץ לרשומה קיימת ושומרת את התגיות והקבצים הקיימים.')
         chosen=st.multiselect('מקורות להשלמה',options,default=options,
                 format_func=lambda k:report[k]['כותרת']+' · '+k,key='bridge_missing_keys')
+        for k in chosen:
+            st.text(k+' • '+candidates[k][0])
         if st.button(f'השלם קובצי PDF חסרים ({len(chosen)})',disabled=not chosen,key='bridge_pdf_apply'):
             try:
                 uid=str(int(st.secrets.get('ZOTERO_USER_ID') or st.secrets['ZOTERO_LIBRARY_ID']))
@@ -291,7 +367,35 @@ def render_repair(client, paths, catalog):
                     report[k].update(מצב=GRAY,פירוט='נדרשת סריקה חוזרת')
                 bar.progress(i/len(chosen))
             state.bridge_health=(report,candidates)
+            state.bridge_health_at=datetime.now(timezone.utc).isoformat()
             state.bridge_completed=results
             for key in ('bridge_result','bridge_online_docs','bridge_rows','zotero_items'):
                 state.pop(key,None)
             st.rerun()
+
+
+def save_health(gc,sid):
+    from vet_reconcile import read_sheet,append,LINKS,HEAD
+    state=st.session_state
+    if not state.get('bridge_health_at'):
+        return
+    if st.button('שמור דוח תקינות במאגר המחקר',key='bridge_save_health'):
+        try:
+            sh=gc.open_by_key(sid)
+            sheet='תקינות_מקורות'
+            fields=['זמן UTC','מזהה','ID במאגר','כותרת','מצב','פירוט']
+            stamp=state.bridge_health_at
+            report=state.bridge_health[0]
+            with LOCK:
+                links={r['zotero_key']:r['ID'] for r in read_sheet(sh,LINKS,HEAD)}
+                def saved():
+                    return {r['מזהה']:r['מצב'] for r in read_sheet(sh,sheet,fields) if r['זמן UTC']==stamp}
+                old=saved()
+                rows=[[stamp,k,links.get(k,''),r['כותרת'],r['מצב'],r['פירוט']]
+                      for k,r in report.items() if k not in old]
+                append(sh,sheet,fields,rows)
+                if saved()!={k:r['מצב'] for k,r in report.items()}:
+                    raise ValueError()
+            st.success(f'אומתו {len(report)} מצבי מקורות בגיליון תקינות_מקורות')
+        except Exception:
+            st.error('שמירת הדוח לא אומתה. בדוק את החיבור ואת כותרות הגיליון.')
