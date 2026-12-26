@@ -25,6 +25,7 @@ from pypdf import PdfReader
 import research_bridge
 import hmac
 import vet_reconcile
+import section_tags
 from zotero_sync import (
     DEFAULT_ZOTERO_COLLECTION,
     fetch_zotero_items,
@@ -596,7 +597,7 @@ with st.sidebar:
     sel_links = st.multiselect("חוליות בשרשרת:", options=CHAIN_LINKS, default=[])
     search_kw = st.text_input("חיפוש חופשי בכותרת / תמצית / DOI:")
 
-    filtered_df = df_db.copy()
+    filtered_df = section_tags.filters(df_db.copy(), gc, get_secret("MASTER_FILE_ID", "SHEET_ID"))
     if sel_countries:
         filtered_df = filtered_df[filtered_df["מדינה"].isin(sel_countries)]
     if sel_types:
@@ -1176,6 +1177,7 @@ with tab_bridge:
         if (zot_client and bridge_secret.strip() and "bridge_catalog" in st.session_state
                 and hmac.compare_digest(str(st.session_state.get("bridge_password", "")).encode(),
                                         bridge_secret.encode())):
+            section_tags.render(gc, get_secret("MASTER_FILE_ID", "SHEET_ID"), zot_client, research_bridge)
             vet_reconcile.render(gc, get_secret("MASTER_FILE_ID", "SHEET_ID"), zot_client,
                                  research_bridge, STAGING_COLUMNS, load_staging_queue.clear)
     else:
