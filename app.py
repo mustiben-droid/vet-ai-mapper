@@ -399,11 +399,51 @@ def review_cell(country,topic):
     st.session_state.bridge_cmp_topic=[topic]
 
 
-def clean_analysis(value):
+def sound_prose(value, require_hebrew=True):
+    import unicodedata
     if not isinstance(value,str) or not value.strip():
         return False
-    # Allow acronyms, terms in parentheses and original names, but not broken words.
-    return not re.search(r'[א-ת][a-zA-Z]|[a-zA-Z][א-ת]|[\u0600-\u06ff\u0900-\u097f\uac00-\ud7af]|\bPDF\s*\d+|עמ[׳\x27]?\s*\d+',value)
+    previous = ''
+    hebrew = False
+    for ch in unicodedata.normalize('NFKC',value):
+        if unicodedata.category(ch) in ('Cf','Mn','Mc'):
+            continue
+        if not ch.isalpha():
+            previous=''
+            continue
+        family=unicodedata.name(ch,'').split(' ')[0]
+        if family not in ('HEBREW','LATIN') or (previous and previous!=family):
+            return False
+        hebrew |= family=='HEBREW'
+        previous=family
+    return hebrew or not require_hebrew
+
+
+def clean_analysis(value):
+    return sound_prose(value) and not re.search(r"\bPDF\s*\d+|(?<![א-ת])עמ[׳']?\s*\d+",value,re.I)
+
+
+def academic_reply(raw,passages):
+    # Preserve literal quotations from the supplied pages. Do not silently
+    # remove a malformed paragraph which could contain a qualification.
+    bodies=[' '.join(p.partition('\n')[2].split()) for p in passages]
+    prose=[]
+    for line in raw.splitlines():
+        q=line.strip()
+        if q.startswith('>'):
+            excerpt=' '.join(q[1:].strip(' *"“”').split())
+            if excerpt and any(excerpt in b for b in bodies):
+                continue
+        prose.append(line)
+    if not sound_prose('\n'.join(prose)):
+        return "התשובה לא הוצגה עקב ערבוב שפות או היעדר הסבר בעברית. אפשר לנסח את השאלה מחדש. לא נשלחה בקשה חוזרת."
+    return raw
+
+
+def page_prose(value):
+    if not value:
+        return "לא התקבל נוסח בעברית."
+    return value if sound_prose(value) else "הנוסח הוסתר עקב ערבוב שפות או היעדר ניסוח בעברית."
 
 
 def render_findings(raw,parts):
@@ -435,7 +475,10 @@ def render_findings(raw,parts):
         if len(sources)!=len(refs):
             dropped+=1
             continue
-        output.append(row['claim']+'\n\n**גבולות הממצא** • '+row['limit']+'\n\n'+'\n\n'.join(sources))
+        heading=row.get('heading','')
+        if not clean_analysis(heading) or len(heading)>85:
+            heading="ממצא מחקרי"
+        output.append(f"### {len(output)+1}. {heading}\n\n"+row['claim']+'\n\n**גבולות הממצא** • '+row['limit']+'\n\n'+'\n\n'.join(sources))
     return output,dropped
 
 
@@ -445,10 +488,10 @@ def compare_evidence(client,question,parts):
 כתוב בעברית תקינה. אל תערבב אותיות משפות שונות במילה. אפשר להשאיר שמות מקוריים בסוגריים.
 התבסס רק על הקטעים המצורפים. סכם לפי תמות והשווה ראיות ממקורות שונים היכן שיש בסיס לכך.
 אל תסיק מדינה מתגית או שם קובץ. אין לטעון לקריאה מלאה או לייצוג כל המדינות.
-הצג עד שמונה ממצאים. לכל ממצא כלול בטקסט את הגוף המפרסם, דרג האחריות, סוג המסמך
+הצג עד חמישה ממצאים לפי תמות. תן לכל ממצא כותרת עברית קצרה ותיאור בפסקה רציפה בת שניים עד ארבעה משפטים. בממצא הראשון השב ישירות לשאלה. לכל ממצא כלול בטקסט את הגוף המפרסם, דרג האחריות, סוג המסמך
 ושלב הביצוע ככל שהם מזוהים. אל תמציא נתונים חסרים. בשדה המגבלה פרט מה אינו מוכח.
 אין לכלול מספרי עמודים או ציטוטים בתוך הפרשנות. היישום יצמיד את ההפניות.
-Return JSON {"findings":[{"claim":"Hebrew","limit":"Hebrew","support":[{"source":1,"excerpt":"exact short phrase"}]}]}.
+Return JSON {"findings":[{"heading":"Short Hebrew heading","claim":"Hebrew","limit":"Hebrew","support":[{"source":1,"excerpt":"exact short phrase"}]}]}.
 For each finding cite every relevant source using the supplied integer source index and
 a verbatim continuous 5-18 word excerpt from its text, in its original language, no edits.
 Use multiple supports for comparisons. Return an empty list if evidence is insufficient.
@@ -659,6 +702,15 @@ def exact_passages(docs,wanted):
 
 
 EVIDENCE_RULES = """
+כתוב את הניתוח והתרגום בעברית אקדמית בהירה וקולחת. פתח בתשובה ישירה לשאלה.
+ארגן את הדיון בפסקאות קצרות לפי נושאים. בכל פסקה הצג טענה, ראיה ומשמעות מחקרית.
+הבחן בין דברי המחברים לפרשנות שלך. השתמש במונחים עקביים ובפעלים מדויקים.
+הימנע מקביעות גורפות, מרשימות ארוכות, מחזרות וממליצות. סיים בגבולות ההסקה.
+אל תערבב ערבית או אותיות זרות בתוך מילים עבריות. כתוב בינה מלאכותית בעברית.
+אפשר להשאיר שמות רשמיים ומונחים לועזיים בסוגריים. הפרד ראשי תיבות במקף עברי, כגון ה־OECD.
+שמור על שפת המקור במובאות בלבד. בשיחה חופשית הצג כל מובאה בשורה נפרדת המתחילה בסימן >.
+לפני ההחזרה בדוק את התחביר, ההתאמה במין ובמספר, האיות ורצף הטיעון.
+
 התמקד בשימוש בבינה מלאכותית בחינוך מקצועי וטכנולוגי. מדיניות כללית היא רקע בלבד.
 זהה רשות פדרלית, מדינה בפדרציה, גוף מתאם או מוסד, ואת התאריך, רק אם יש לכך אסמכתה.
 הבחן בין אסטרטגיה, הנחיה מחייבת, המלצה, תוכנית לימודים ומחקר הערכה.
@@ -709,10 +761,10 @@ def checked_answer(parts,items,query=''):
         _,item,kind,quote=max(valid,key=lambda v:v[0])
         output.extend(['סוג הראיה לפי הסוכן • '+EVIDENCE_LABELS.get(kind,EVIDENCE_LABELS['other']),
                        '> '+quote,
-                       '**תרגום לעברית** • '+str(item.get('translation') or 'לא התקבל תרגום.'),
-                       '**פרשנות הסוכן** • '+str(item.get('analysis') or 'לא התקבלה פרשנות.')])
+                       '**תרגום לעברית** • '+page_prose(item.get('translation')),
+                       '**פרשנות הסוכן** • '+page_prose(item.get('analysis'))])
         if item.get('limits'):
-            output.append('**גבולות הממצא** • '+str(item['limits']))
+            output.append('**גבולות הממצא** • '+page_prose(item['limits']))
     return '\n\n'.join(output)
 
 
@@ -1071,7 +1123,7 @@ def consult_research_analyst(
         tools=tools,
         temperature=0.2,
     )
-    return generate_with_fallback(client, prompt, config=config)
+    return academic_reply(generate_with_fallback(client, prompt, config=config),passages)
 
 
 # ==========================================
