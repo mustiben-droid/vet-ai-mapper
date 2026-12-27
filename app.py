@@ -547,8 +547,9 @@ def review_panel(gc,sid,docs,client,zot=None,cache=None):
     st.caption("שדה ריק כולל את כל האפשרויות. כל התנאים נבדקים על אותה רשומת תיוג.")
     cut=review_cut(groups,countries,chosen,mode=="כולם יחד")
     st.subheader("שאל את הסוכן על החיתוך")
-    question=st.text_area("השאלה שלך",key="bridge_cmp_q",height=110,
-        placeholder="לדוגמה, כיצד מתורגמת מדיניות ממשלתית לשילוב בינה מלאכותית בבתי הספר המקצועיים בגרמניה?")
+    def question_field():
+        return st.text_area("השאלה שלך",key="bridge_cmp_q",height=125,
+            placeholder="לדוגמה, כיצד מתורגמת מדיניות ממשלתית לשילוב בינה מלאכותית בבתי הספר המקצועיים בגרמניה?")
     keys={code[2:] for code in cut if code.startswith("Z:")}
     stamp=tuple(sorted(keys))
     if state.get("bridge_cmp_partial", (None,))[0]!=stamp:
@@ -577,11 +578,13 @@ def review_panel(gc,sid,docs,client,zot=None,cache=None):
                       "PDF באינדקס":", ".join(files) or "אין התאמה באינדקס הנוכחי"})
     st.write(f"{len(table)} רשומות בחיתוך • {len(available)} קובצי PDF זמינים לניתוח")
     if not table:
+        question_field()
         st.info("אין רשומות בחיתוך. בחר תא עם מקורות או שנה את המסננים.")
         return
     with st.expander("רשימת המקורות בחיתוך",expanded=not bool(available)):
         st.dataframe(table,hide_index=True,use_container_width=True)
     if not available:
+        question_field()
         if not keys:
             st.info("לרשומות האלה אין קישור מאומת לזוטרו. בדוק התאמות בלשונית הגשר.")
         elif "bridge_cmp_partial" in state:
@@ -590,18 +593,25 @@ def review_panel(gc,sid,docs,client,zot=None,cache=None):
             st.info("לחץ על טעינת קובצי החיתוך למעלה. אפשר להשאיר את השאלה בשדה בזמן הטעינה.")
         st.button("שאל את הסוכן",disabled=True,key="bridge_cmp_wait")
         return
-    options=list(available)
-    selected=st.multiselect("קבצים לניתוח • עד 10 בכל פעם",options,
-        default=options if len(options)<=10 else [],max_selections=10,
-        format_func=lambda k:k+" · "+(available[k]["meta"] or available[k]["title"]),
-        key="bridge_cmp_files_"+hashlib.sha256(str(options).encode()).hexdigest()[:16])
-    if not selected:
-        st.info("בחר עד עשרה קבצים מהרשימה כדי לשלוח את השאלה.")
+    options=sorted(available)
     if not client:
         st.warning("חסר חיבור ל־Gemini.")
-    st.caption("יישלחו ל־Gemini השאלה ועד שני קטעים מכל קובץ שנבחר. לא יישלחו רשומות אחרות, היסטוריית שיחה או תור הקריאה. החיפוש ברשת כבוי.")
+    form_id=hashlib.sha256(repr((tuple(options),countries,chosen,mode)).encode()).hexdigest()[:16]
+    if len(options)>10:
+        st.info("נמצאו יותר מעשרה קבצים. בחר בין קובץ אחד לעשרה קבצים לניתוח.")
+    with st.form("bridge_cmp_submit_"+form_id,clear_on_submit=False):
+        selected=st.multiselect("קבצים לניתוח • עד 10 בכל פעם",options,
+            default=options if len(options)<=10 else [],max_selections=10,
+            format_func=lambda k:k+" · "+(available[k]["meta"] or available[k]["title"]),
+            key="bridge_cmp_files_"+form_id)
+        question=question_field()
+        st.caption("יישלחו ל־Gemini השאלה ועד שני קטעים מכל קובץ שנבחר. לא יישלחו רשומות אחרות, היסטוריית שיחה או תור הקריאה. החיפוש ברשת כבוי.")
+        submitted=st.form_submit_button("שאל את הסוכן • שלח קטעים נבחרים ל־Gemini",type="primary",disabled=not bool(client))
     signature=(tuple(selected),question,tuple(countries),tuple(chosen),mode)
-    if st.button("שאל את הסוכן • שלח קטעים נבחרים ל־Gemini",disabled=not(selected and question.strip() and client),key="bridge_cmp_run"):
+    if submitted:
+        if not selected or not question.strip():
+            st.warning("בחר קובץ אחד לפחות וכתוב שאלה לפני השליחה." if not selected else "כתוב שאלה בשדה שמעל הכפתור. הטקסט האפור הוא דוגמה בלבד.")
+            return
         state.pop("bridge_cmp_result",None)
         parts=[]
         try:
@@ -627,12 +637,18 @@ def review_panel(gc,sid,docs,client,zot=None,cache=None):
                 for reason in skipped:
                     st.text(reason)
                 return
-            answer=compare_evidence(client,question,parts)
+            with st.spinner(f"הסוכן מנתח {len(parts)} קטעים מתוך {len(included)} קבצים…"):
+                answer=compare_evidence(client,question,parts)
             state.bridge_cmp_result=(signature,parts,answer,included,skipped)
-        except Exception:
-            st.error("הניתוח לא הושלם. בדוק את השאלה ואת החיבור לסוכן.")
+        except Exception as exc:
+            code=str(getattr(exc,"code",""))
+            reason={"429":"מכסת הבקשות של Gemini מוצתה כרגע.", "503":"שירות Gemini אינו זמין כרגע.",
+                    "403":"אין הרשאה לניתוח ב־Gemini.", "400":"שירות Gemini דחה את הבקשה. נסה לבחור פחות קבצים."}
+            st.error(reason.get(code,"הניתוח לא הושלם. סוג השגיאה • "+type(exc).__name__))
+            return
     saved=state.get("bridge_cmp_result")
     if saved and len(saved)==5 and saved[0]==signature:
+        st.text("השאלה שנשלחה • "+question)
         st.write(f"נשלחו {len(saved[1])} קטעים מתוך {len(saved[3])} מ־{len(selected)} קבצים שנבחרו")
         st.text("קבצים שנכללו • "+", ".join(saved[3]))
         if saved[4]:
