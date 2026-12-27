@@ -323,11 +323,13 @@ def document(key, file_key, item, stream):
     return dict(key=key,file=file_key,title=title,meta=meta,ids=ids,pages=pages,total=total)
 
 
-def build_local_index(client, bridge, progress, memory, force=False):
+def build_local_index(client, bridge, progress, memory, force=False, only_keys=None):
     fresh, reused = {}, 0
     from bridge_repair import stored
     _, folders = bridge.paths(client)
     catalog = bridge.catalog(client,folders,[bridge.ROOT],True)
+    if only_keys is not None:
+        catalog={k:v for k,v in catalog.items() if k in only_keys}
     docs, failed = {}, []
     for i,(key,item) in enumerate(catalog.items(),1):
         progress.progress(i/len(catalog),text=f'סורק מקור {i} מתוך {len(catalog)}')
@@ -352,7 +354,10 @@ def build_local_index(client, bridge, progress, memory, force=False):
                     failed.append(fk)
         except Exception:
             failed.append(key)
-    memory["files"]=fresh
+    if only_keys is None:
+        memory["files"]=fresh
+    else:
+        memory["files"].update(fresh)
     return list(docs.values()),failed,reused
 
 
@@ -393,7 +398,7 @@ def review_cell(country,topic):
     st.session_state.bridge_cmp_topic=[topic]
 
 
-def review_panel(gc,sid,docs,client):
+def review_panel(gc,sid,docs,client,zot=None,cache=None):
     st.subheader("חיתוכים והשוואה • מדינות וסעיפי הסקירה")
     st.caption("החיתוך עצמאי ממסנני הצד. נספרות רשומות מתויגות בלבד. התאמות שמורות חד־חד־ערכיות בין הגיליון לזוטרו נספרות פעם אחת. ייתכנו כפילויות נוספות. אפס מציין שאין התאמה בתיוג הנוכחי.")
     state=st.session_state
@@ -431,7 +436,29 @@ def review_panel(gc,sid,docs,client):
     mode=st.radio("תנאי לסעיפים",["אחד לפחות","כולם יחד"],horizontal=True,key="bridge_cmp_mode")
     st.caption("שדה ריק כולל את כל האפשרויות. כל התנאים נבדקים על אותה רשומת תיוג.")
     cut=review_cut(groups,countries,chosen,mode=="כולם יחד")
-    available={d['file']:d for d in docs if 'Z:'+d['key'] in cut or 'Z:'+d['file'] in cut}
+    st.subheader("שאל את הסוכן על החיתוך")
+    question=st.text_area("השאלה שלך",key="bridge_cmp_q",height=110,
+        placeholder="לדוגמה, כיצד מתורגמת מדיניות ממשלתית לשילוב בינה מלאכותית בבתי הספר המקצועיים בגרמניה?")
+    keys={code[2:] for code in cut if code.startswith("Z:")}
+    stamp=tuple(sorted(keys))
+    if state.get("bridge_cmp_partial", (None,))[0]!=stamp:
+        state.pop("bridge_cmp_partial",None)
+    def in_cut(d):
+        return d["key"] in keys or d["file"] in keys
+    if keys and zot is not None and cache is not None:
+        if st.button("טען קובצי PDF של החיתוך מ־Zotero",key="bridge_cmp_load"):
+            state.pop("bridge_cmp_result",None)
+            state.pop("bridge_cmp_partial",None)
+            try:
+                with cache["lock"]:
+                    partial,errors,reused=build_local_index(zot,research_bridge,st.progress(0),cache,only_keys=keys)
+                state.bridge_cmp_partial=(stamp,partial)
+                st.caption(f"נטענו {len(partial)} קבצים, מהם {reused} מהזיכרון. כשלים בקריאה • {len(errors)}")
+            except Exception:
+                st.error("טעינת הקבצים נכשלה. בדוק את החיבור ל־Zotero.")
+    if "bridge_cmp_partial" in state:
+        docs=state.bridge_cmp_partial[1]
+    available={d['file']:d for d in docs if in_cut(d)}
     table=[]
     for code,rows in cut.items():
         files=[fk for fk,d in available.items() if code in ('Z:'+fk,'Z:'+d['key'])]
@@ -440,21 +467,31 @@ def review_panel(gc,sid,docs,client):
                       "PDF באינדקס":", ".join(files) or "אין התאמה באינדקס הנוכחי"})
     st.write(f"{len(table)} רשומות בחיתוך • {len(available)} קובצי PDF זמינים לניתוח")
     if not table:
+        st.info("אין רשומות בחיתוך. בחר תא עם מקורות או שנה את המסננים.")
         return
-    st.dataframe(table,hide_index=True,use_container_width=True)
+    with st.expander("רשימת המקורות בחיתוך",expanded=not bool(available)):
+        st.dataframe(table,hide_index=True,use_container_width=True)
     if not available:
-        st.info("לניתוח נדרש אינדקס PDF בלשונית הסוכן וקישור לפי מזהה Zotero. אין צורך לבנות אינדקס כדי לראות את החיתוכים.")
+        if not keys:
+            st.info("לרשומות האלה אין קישור מאומת לזוטרו. בדוק התאמות בלשונית הגשר.")
+        elif "bridge_cmp_partial" in state:
+            st.info("לא נמצא PDF קריא למזהים בחיתוך. בדוק צירופים והרשאות בלשונית הגשר.")
+        else:
+            st.info("לחץ על טעינת קובצי החיתוך למעלה. אפשר להשאיר את השאלה בשדה בזמן הטעינה.")
+        st.button("שאל את הסוכן",disabled=True,key="bridge_cmp_wait")
         return
     options=list(available)
     selected=st.multiselect("קבצים לניתוח • עד 10 בכל פעם",options,
         default=options if len(options)<=10 else [],max_selections=10,
         format_func=lambda k:k+" · "+(available[k]["meta"] or available[k]["title"]),
         key="bridge_cmp_files_"+hashlib.sha256(str(options).encode()).hexdigest()[:16])
-    question=st.text_area("שאלה לסוכן על הקבצים שנבחרו בלבד",key="bridge_cmp_q",
-        value="כיצד מתבטאת המעורבות של מורים בהטמעת בינה מלאכותית בחינוך המקצועי? השווה בין המדינות והבחן בין מדיניות מוצהרת, יוזמות מקומיות וראיות ליישום.")
+    if not selected:
+        st.info("בחר עד עשרה קבצים מהרשימה כדי לשלוח את השאלה.")
+    if not client:
+        st.warning("חסר חיבור ל־Gemini.")
     st.caption("יישלחו ל־Gemini השאלה ועד שני קטעים מכל קובץ שנבחר. לא יישלחו רשומות אחרות, היסטוריית שיחה או תור הקריאה. החיפוש ברשת כבוי.")
     signature=(tuple(selected),question,tuple(countries),tuple(chosen),mode)
-    if st.button("שלח קטעים נבחרים ל־Gemini ונתח את החיתוך",disabled=not(selected and question.strip() and client),key="bridge_cmp_run"):
+    if st.button("שאל את הסוכן • שלח קטעים נבחרים ל־Gemini",disabled=not(selected and question.strip() and client),key="bridge_cmp_run"):
         state.pop("bridge_cmp_result",None)
         parts=[]
         try:
@@ -1337,6 +1374,8 @@ with tab_ai:
                     st.info("נדרש עדכון. קבצים בעלי גרסה זהה ייקראו מהזיכרון.")
             force=st.checkbox("הורד וחלץ מחדש גם קבצים שלא השתנו",value=False,key="bridge_force_pdf")
             if st.button("בנה או עדכן אינדקס PDF"):
+                st.session_state.pop("bridge_cmp_partial",None)
+                st.session_state.pop("bridge_cmp_result",None)
                 for name in ("bridge_pdf_grants","bridge_pdf_choice","bridge_doctoral_index","bridge_index_notice"):
                     st.session_state.pop(name,None)
                 try:
@@ -1636,7 +1675,7 @@ with tab_ai:
 # ------------------------------------------
 with tab_compare:
     if unlocked and gc:
-        review_panel(gc,get_secret("MASTER_FILE_ID","SHEET_ID"),st.session_state.get("bridge_doctoral_index",([],[]))[0],gemini_client)
+        review_panel(gc,get_secret("MASTER_FILE_ID","SHEET_ID"),st.session_state.get("bridge_doctoral_index",([],[]))[0],gemini_client,zot_client,memory)
     else:
         st.info("הזן את סיסמת הגשר בלשונית ChatGPT Research Bridge ובדוק את החיבור לגיליון.")
 
