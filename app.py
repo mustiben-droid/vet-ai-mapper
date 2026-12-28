@@ -420,19 +420,38 @@ def sound_prose(value, require_hebrew=True):
 
 
 def clean_analysis(value):
-    return sound_prose(value) and not re.search(r"יחד\s+con\s+זאת|ארבע נקודה אפס",value,re.I) and not re.search(r"\bPDF\s*\d+|(?<![א-ת])עמ[׳']?\s*\d+",value,re.I)
+    return sound_prose(value) and not re.search(r"יחד\s+con\s+זאת|ארבע נקודה אפס|המכתש הדיגיטלי",value,re.I) and not re.search(r"\bPDF\s*\d+|(?<![א-ת])עמ[׳']?\s*\d+",value,re.I)
+
+
+def quote_match(quote,body):
+    """Check one source passage only. Never erase ordinary inline hyphens."""
+    quote=' '.join(quote.split())
+    if not quote:
+        return None
+    if quote in ' '.join(body.split()):
+        return 'literal'
+    # Keep physical line breaks until this test. Only Latin word fragments
+    # separated by one line ending are eligible, never a paragraph or page.
+    wrap=r'(?<=[A-Za-zÀ-ÖØ-öø-ÿ])([-\u2010\u00ad])[ \t\u00a0]*(?:\r\n?|\n)[ \t\u00a0]*(?=[a-zà-öø-ÿ])'
+    if not re.search(wrap,body):
+        return None
+    for replacement in ('', '-'):
+        candidate=' '.join(re.sub(wrap,replacement,body).split())
+        if quote in candidate:
+            return 'line_wrap'
+    return None
 
 
 def academic_reply(raw,passages):
     # Preserve literal quotations from the supplied pages. Do not silently
     # remove a malformed paragraph which could contain a qualification.
-    bodies=[' '.join(p.partition('\n')[2].split()) for p in passages]
+    bodies=[p.partition('\n')[2] for p in passages]
     prose=[]
     for line in raw.splitlines():
         q=line.strip()
         if q.startswith('>'):
             excerpt=' '.join(q[1:].strip(' *"“”').split())
-            if excerpt and any(excerpt in b for b in bodies):
+            if excerpt and any(quote_match(excerpt,b) for b in bodies):
                 continue
         prose.append(line)
     if not sound_prose('\n'.join(prose)):
@@ -462,6 +481,7 @@ def audit_finding(row,parts):
         idx=item.get('source')
         quote=item.get('excerpt')
         quote=' '.join(quote.split()) if isinstance(quote,str) else ''
+        match=None
         title="לא זוהה עמוד"
         error=""
         if type(idx) is not int or not 1<=idx<=len(parts):
@@ -470,11 +490,11 @@ def audit_finding(row,parts):
             title,body=parts[idx-1].split('\n',1)
             if len(quote)<16:
                 error="המובאה חסרה או קצרה מדי"
-            elif quote not in ' '.join(body.split()):
+            elif not (match:=quote_match(quote,body)):
                 error="המובאה לא נמצאה כלשונה בקטע מהעמוד שצוין"
         if error:
             issues.append(f"ביסוס • אסמכתה {pos} • {error}")
-        refs.append(dict(source=idx,header=title,excerpt=quote,error=error))
+        refs.append(dict(source=idx,header=title,excerpt=quote,error=error,match=match))
     return issues,refs
 
 
@@ -565,6 +585,8 @@ def review_evidence(result,parts,question,client):
                         st.text("אסמכתה מקורית • "+ref['header']+" • "+ref['excerpt'])
                 for ref in refs:
                     st.text(ref['header']+"\n"+ref['excerpt'])
+                    if ref.get("match")=="line_wrap":
+                        st.caption("המובאה הותאמה לאחר חיבור מילה שפוצלה בסוף שורה. אפשר לבדוק את המקור בקטעים למטה.")
                 if st.checkbox("בדיקה ועריכה ידנית",key=f"{key}_edit_{n}"):
                     with st.form(f"{key}_form_{n}"):
                         claim=st.text_area("ניסוח הטענה",value=str(row.get('claim') or ''),key=f"{key}_claim_{n}")
@@ -833,6 +855,8 @@ def exact_passages(docs,wanted):
 
 
 EVIDENCE_RULES = """
+לשם התוכנית Digital Pact for Schools השתמש במונח ההסכם הדיגיטלי לבתי הספר ובשם המקורי בסוגריים.
+בעת ציטוט אפשר לחבר מילה שפוצלה עקב מקף בסוף שורה. אל תשנה מקפים בתוך מילים או את נוסח המקור.
 כתוב את הניתוח והתרגום בעברית אקדמית בהירה וקולחת. פתח בתשובה ישירה לשאלה.
 ארגן את הדיון בפסקאות קצרות לפי נושאים. בכל פסקה הצג טענה, ראיה ומשמעות מחקרית.
 הבחן בין דברי המחברים לפרשנות שלך. השתמש במונחים עקביים ובפעלים מדויקים.
@@ -875,12 +899,11 @@ def checked_answer(parts,items,query=''):
         if isinstance(group,dict):
             group=[group]
         valid=[]
-        page=' '.join(body.split())
         for item in group if isinstance(group,list) else []:
             if not isinstance(item,dict) or not isinstance(item.get('quote'),str):
                 continue
             quote=' '.join(item['quote'].split())
-            if len(quote)<12 or quote not in page:
+            if len(quote)<12 or not quote_match(quote,body):
                 continue
             kind=str(item.get('kind','other'))
             direct=item.get('relevance')=='direct'
@@ -894,6 +917,8 @@ def checked_answer(parts,items,query=''):
                        '> '+quote,
                        '**תרגום לעברית** • '+page_prose(item.get('translation')),
                        '**פרשנות הסוכן** • '+page_prose(item.get('analysis'))])
+        if quote_match(quote,body)=="line_wrap":
+            output.append("המובאה הותאמה לאחר חיבור מילה שפוצלה בסוף שורה.")
         if item.get('limits'):
             output.append('**גבולות הממצא** • '+page_prose(item['limits']))
     return '\n\n'.join(output)
